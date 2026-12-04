@@ -1,0 +1,30 @@
+{
+  "name": "kost-umik-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Backend API katalog kamar Kost Umik Susi (Tim A26-CS214)",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "db:schema": "psql \"$DATABASE_URL\" -f db/schema.sql",
+    "admin:create": "node scripts/create-admin.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^5.1.0",
+    "express-rate-limit": "^7.4.0",
+    "helmet": "^8.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "multer": "^2.0.0",
+    "pg": "^8.13.0",
+    "zod": "^4.6.7"
+  }
+}
