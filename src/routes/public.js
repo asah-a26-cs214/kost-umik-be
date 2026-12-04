@@ -85,7 +85,9 @@ r.get('/rooms/popular', async (_req, res) => {
 
 // GET /api/rooms/:code  (detail + tautan WhatsApp)
 r.get('/rooms/:code', async (req, res) => {
-  const { rows } = await query(`${ROOM_SELECT} WHERE r.code = $1 AND ${PUBLIC_WHERE}`, [req.params.code]);
+  const { rows } = await query(`${ROOM_SELECT} WHERE LOWER(r.code) = LOWER($1) AND ${PUBLIC_WHERE}`, [
+    req.params.code,
+  ]);
   if (!rows.length) throw new HttpError(404, 'Kamar tidak ditemukan');
 
   const property = await getProperty();
@@ -109,7 +111,7 @@ const eventBody = z.object({
 r.post('/events', limiter(60), optionalAdmin, async (req, res) => {
   const body = eventBody.parse(req.body);
 
-  const { rows } = await query(`SELECT r.id FROM rooms r WHERE r.code = $1 AND ${PUBLIC_WHERE}`, [
+  const { rows } = await query(`SELECT r.id FROM rooms r WHERE LOWER(r.code) = LOWER($1) AND ${PUBLIC_WHERE}`, [
     body.room_code,
   ]);
   if (!rows.length) throw new HttpError(404, 'Kamar tidak ditemukan');
