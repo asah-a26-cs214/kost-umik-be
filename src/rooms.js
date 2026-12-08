@@ -25,6 +25,11 @@ SELECT r.id, r.code, r.room_type, r.house, r.price_monthly, r.has_ac,
 FROM rooms r`;
 
 export function fileUrl(storagePath) {
+  if (/^https?:\/\//i.test(storagePath)) return storagePath;
+  if (config.gcsBucketName) {
+    const base = config.gcsPublicBaseUrl || `https://storage.googleapis.com/${config.gcsBucketName}`;
+    return `${base}/${storagePath}`;
+  }
   return `${config.publicBaseUrl}/uploads/${storagePath}`;
 }
 

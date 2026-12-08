@@ -4,7 +4,7 @@ import { query, withTx } from '../db.js';
 import { ROOM_SELECT, mapRoom, fileUrl } from '../rooms.js';
 import { HttpError } from '../errors.js';
 import { getProperty } from '../property.js';
-import { upload, checkImageSignature, removeStored } from '../lib/upload.js';
+import { upload, checkImageSignature, storeUploadedFiles, removeStored } from '../lib/upload.js';
 
 // Semua route di file ini sudah dilindungi requireAdmin di app.js
 
@@ -212,13 +212,15 @@ r.post('/rooms/:id/photos', upload.array('photos', 10), async (req, res) => {
 
   if (!files.length) throw new HttpError(400, 'Tidak ada foto yang diunggah');
 
-  try {
-    for (const f of files) {
-      if (!(await checkImageSignature(f.filename, f.mimetype))) {
-        throw new HttpError(422, 'Isi file bukan gambar yang valid');
-      }
+  for (const f of files) {
+    if (!checkImageSignature(f.buffer, f.mimetype)) {
+      throw new HttpError(422, 'Isi file bukan gambar yang valid');
     }
+  }
 
+  const storedPaths = await storeUploadedFiles(files);
+
+  try {
     const inserted = await withTx(async (client) => {
       const { rowCount } = await client.query('SELECT 1 FROM rooms WHERE id = $1 FOR UPDATE', [id]);
       if (!rowCount) throw new HttpError(404, 'Kamar tidak ditemukan');
@@ -233,12 +235,12 @@ r.post('/rooms/:id/photos', upload.array('photos', 10), async (req, res) => {
       );
 
       const out = [];
-      for (const [i, f] of files.entries()) {
+      for (const [i, storagePath] of storedPaths.entries()) {
         const { rows } = await client.query(
           `INSERT INTO room_photos (room_id, storage_path, sort_order, is_cover)
            VALUES ($1, $2, $3, $4)
            RETURNING id, storage_path, sort_order, is_cover`,
-          [id, f.filename, m + 1 + i, n === 0 && i === 0],
+          [id, storagePath, m + 1 + i, n === 0 && i === 0],
         );
         out.push(rows[0]);
       }
@@ -256,8 +258,8 @@ r.post('/rooms/:id/photos', upload.array('photos', 10), async (req, res) => {
       })),
     });
   } catch (err) {
-    // Bersihkan file yang sudah tersimpan jika request gagal
-    await removeStored(files.map((f) => f.filename));
+    // Bersihkan file yang sudah tersimpan jika transaksi database gagal
+    await removeStored(storedPaths);
     throw err;
   }
 });

@@ -30,7 +30,9 @@ app.get('/health', async (_req, res) => {
   }
 });
 
-app.use('/uploads', express.static(path.resolve(config.uploadDir), { dotfiles: 'deny', index: false }));
+if (!config.gcsBucketName) {
+  app.use('/uploads', express.static(path.resolve(config.uploadDir), { dotfiles: 'deny', index: false }));
+}
 
 app.use('/api', publicRouter);
 app.use('/api/auth', authRouter);

@@ -1,10 +1,20 @@
 import pg from 'pg';
 import { config } from './config.js';
 
-export const pool = new pg.Pool({
-  connectionString: config.databaseUrl,
-  ssl: config.pgSsl ? { rejectUnauthorized: false } : undefined,
-});
+const poolConfig = config.cloudSqlConnectionName
+  ? {
+      user: config.dbUser,
+      password: config.dbPassword,
+      database: config.dbName,
+      host: `/cloudsql/${config.cloudSqlConnectionName}`,
+      max: 10,
+    }
+  : {
+      connectionString: config.databaseUrl,
+      ssl: config.pgSsl ? { rejectUnauthorized: false } : undefined,
+    };
+
+export const pool = new pg.Pool(poolConfig);
 
 export const query = (text, params) => pool.query(text, params);
 
