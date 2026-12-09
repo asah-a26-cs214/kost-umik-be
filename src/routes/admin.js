@@ -12,6 +12,12 @@ const r = Router();
 
 const statusEnum = z.enum(['available', 'occupied', 'unconfirmed']);
 
+const ROOM_LIMITS = {
+  MIN_PRICE_MONTHLY: 1,
+  MAX_PRICE_MONTHLY: 6_000_000,
+  MAX_SIZE_M2: 10,
+};
+
 const roomFields = z.object({
   code: z
     .string()
@@ -21,9 +27,18 @@ const roomFields = z.object({
     .regex(/^[A-Za-z0-9-]+$/, 'Kode hanya boleh huruf, angka, dan tanda hubung'),
   room_type: z.string().trim().min(1).max(50),
   house: z.enum(['depan', 'belakang']),
-  price_monthly: z.number().int().nonnegative('Harga tidak boleh negatif'),
+  price_monthly: z
+    .number()
+    .int('Harga harus berupa bilangan bulat')
+    .min(ROOM_LIMITS.MIN_PRICE_MONTHLY, 'Harga minimal Rp 1')
+    .max(ROOM_LIMITS.MAX_PRICE_MONTHLY, 'Harga maksimal Rp 6.000.000'),
   has_ac: z.boolean().optional(),
-  size_m2: z.number().positive().max(1000).nullable().optional(),
+  size_m2: z
+    .number()
+    .positive('Ukuran kamar harus lebih dari 0 m²')
+    .max(ROOM_LIMITS.MAX_SIZE_M2, 'Ukuran kamar maksimal 10 m²')
+    .nullable()
+    .optional(),
   description: z.string().trim().max(2000).nullable().optional(),
   status: statusEnum.optional(),
   verification_status: z.enum(['draft', 'verified']).optional(),
@@ -97,6 +112,12 @@ r.get('/summary', async (_req, res) => {
   );
 
   res.json({ data: summary, unconfirmed_rooms: unconfirmedRooms });
+});
+
+// GET /api/admin/facilities
+r.get('/facilities', async (_req, res) => {
+  const { rows } = await query('SELECT id, name, icon FROM facilities ORDER BY name');
+  res.json({ data: rows });
 });
 
 // GET /api/admin/rooms  (termasuk draft)
