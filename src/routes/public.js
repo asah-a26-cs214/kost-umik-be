@@ -317,13 +317,22 @@ r.post('/chat', limiter(20), async (req, res) => {
 
   // 3. Pertanyaan pengetahuan statis / aturan / FAQ dari layanan AI
   if (aiResult && aiResult.reply) {
+    const hasKbSources =
+      Array.isArray(aiResult.sources) &&
+      aiResult.sources.some((s) =>
+        ['static_faq', 'static_profile', 'market_insight', 'faq', 'policy'].includes(String(s.type || '')),
+      );
+    const isStandardRoute =
+      !aiResult.fallback ||
+      hasKbSources ||
+      ['sapaan_umum', 'di_luar_konteks', 'keluhan'].includes(String(aiResult.intent || ''));
     return res.json({
       data: {
         answer: aiResult.reply,
         intent: aiResult.intent || 'rag',
         confidence: aiResult.confidence ?? 0.8,
         fallback: Boolean(aiResult.fallback),
-        source_type: aiResult.fallback ? 'fallback' : 'static_kb',
+        source_type: isStandardRoute ? 'static_kb' : 'fallback',
         sources: aiResult.sources || [],
         matched_rooms: [],
         whatsapp_url: waUrl,
