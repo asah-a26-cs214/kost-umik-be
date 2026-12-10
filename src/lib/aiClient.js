@@ -442,17 +442,18 @@ export async function callAiChat({ message, history = [], session_id = null, con
   }
   if (isGradioUrl()) {
     const output = await callGradioEndpoint(
-      'chat_reply',
-      [message, history, false],
+      'chat_api',
+      [message, JSON.stringify(history.slice(-12))],
       Math.max(config.chatTimeoutMs, 15000),
     );
+    const payload = typeof output?.[0] === 'string' ? JSON.parse(output[0]) : output?.[0] || {};
     return {
-      reply: String(output?.[0] || ''),
-      intent: 'rag',
-      confidence: 0.8,
-      sources: [],
-      fallback: false,
-      mode: 'rag',
+      reply: String(payload.reply || ''),
+      intent: String(payload.intent || 'rag'),
+      confidence: Number(payload.confidence ?? 0.8),
+      sources: Array.isArray(payload.sources) ? payload.sources : [],
+      fallback: Boolean(payload.fallback),
+      mode: String(payload.mode || 'rag'),
       latency_ms: 0,
       request_id: 'gradio',
     };
