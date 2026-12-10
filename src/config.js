@@ -38,6 +38,8 @@ export const config = {
   publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? '').replace(/\/$/, ''),
   gcsBucketName: (process.env.GCS_BUCKET_NAME ?? '').trim(),
   gcsPublicBaseUrl: (process.env.GCS_PUBLIC_BASE_URL ?? '').replace(/\/$/, ''),
-  fastapiUrl: (process.env.FASTAPI_URL ?? '').replace(/\/$/, ''),
+  fastapiUrl: (process.env.FASTAPI_URL ?? process.env.AI_API_URL ?? '').replace(/\/$/, ''),
+  aiInternalKey: (process.env.AI_INTERNAL_KEY ?? '').trim(),
   chatTimeoutMs: Number(process.env.CHAT_TIMEOUT_MS ?? 8000),
+  aiTimeoutMs: Number(process.env.AI_TIMEOUT_MS ?? process.env.CHAT_TIMEOUT_MS ?? 12000),
 };

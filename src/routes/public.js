@@ -7,6 +7,13 @@ import { HttpError } from '../errors.js';
 import { ROOM_SELECT, mapRoom } from '../rooms.js';
 import { optionalAdmin } from '../middleware/auth.js';
 import { getProperty, toPublicProperty, buildWaUrl } from '../property.js';
+import {
+  callAiChat,
+  getAiPriceOptions,
+  predictAiPrice,
+  resolveDefaultRegionFromProperty,
+} from '../lib/aiClient.js';
+import { analyzeDynamicQuery, buildDynamicAnswer } from '../lib/chatDynamic.js';
 
 const r = Router();
 
@@ -126,60 +133,217 @@ r.post('/events', limiter(60), optionalAdmin, async (req, res) => {
   res.status(201).json({ ok: true });
 });
 
-const chatBody = z.object({
-  message: z.string().trim().min(1).max(500),
+const predictPriceBody = z.object({
+  province: z.string().max(80).nullable().optional(),
+  city: z.string().max(80).nullable().optional(),
+  subdistrict: z.string().trim().min(2).max(80),
+  nearest_campus: z.string().max(40).nullable().optional(),
+  dist_nearest_campus_km: z.coerce.number().min(0).max(30).nullable().optional(),
+  gender_label: z.string().max(20).optional().default('putra'),
+  kost_type_bucket: z.string().max(40).optional().default('standar'),
+  electricity_included: z.enum(['termasuk', 'tidak', 'tidak_diketahui']).nullable().optional(),
+  size_m2: z.coerce.number().min(4).max(100).nullable().optional(),
+  length_m: z.coerce.number().min(1).max(20).nullable().optional(),
+  width_m: z.coerce.number().min(1).max(20).nullable().optional(),
+  building_year: z.coerce.number().int().min(1900).max(2030).nullable().optional(),
+  facilities: z.array(z.string()).max(40).optional().default([]),
+  shared_facilities: z.array(z.string()).max(40).optional().default([]),
+  near_facilities: z.array(z.string()).max(12).optional().default([]),
+  facility_flags: z.record(z.string(), z.boolean()).optional().default({}),
+  has_ac: z.boolean().nullable().optional(),
+  has_private_bathroom: z.boolean().nullable().optional(),
+  has_wifi: z.boolean().nullable().optional(),
+  has_hot_water: z.boolean().nullable().optional(),
+  has_car_parking: z.boolean().nullable().optional(),
+  is_furnished: z.boolean().nullable().optional(),
 });
 
-// POST /api/chat  -> FastAPI -> Gemini. Jika gagal, kembalikan FAQ statis + WhatsApp.
-r.post('/chat', limiter(20), async (req, res) => {
-  const { message } = chatBody.parse(req.body);
+// GET /api/price-options  -> Opsi wilayah, kampus, & 77 fitur AI + default wilayah dari DB
+r.get('/price-options', limiter(60), async (_req, res) => {
+  const [options, property] = await Promise.all([getAiPriceOptions(), getProperty()]);
+  options.default_region = resolveDefaultRegionFromProperty(options.default_region, property);
+  res.json({ data: options });
+});
 
-  const property = await getProperty();
-  const waUrl = buildWaUrl(property);
-  const fallback = () =>
-    res.json({ data: { answer: FAQ_FALLBACK, fallback: true, whatsapp_url: waUrl } });
+// POST /api/predict-price  -> Validasi input sesuai kontrak AI dan teruskan ke model AI
+r.post('/predict-price', limiter(30), async (req, res) => {
+  const payload = predictPriceBody.parse(req.body);
+  const prediction = await predictAiPrice(payload);
+  res.json({ data: prediction });
+});
 
-  if (!config.fastapiUrl) return fallback();
-
-  // Konteks dibatasi hanya ke fakta kamar yang sudah terverifikasi
-  const { rows } = await query(`${ROOM_SELECT} WHERE ${PUBLIC_WHERE} ORDER BY r.code LIMIT 100`);
-  const facts = rows.map((x) => ({
-    code: x.code,
-    room_type: x.room_type,
-    house: x.house,
-    price_monthly: x.price_monthly,
-    has_ac: x.has_ac,
-    status: x.status,
-    facilities: x.facilities.map((f) => f.name),
-    updated_at: x.updated_at,
+// GET /api/internal/rooms  -> Format kompatibel untuk ROOMS_SOURCE=api pada layanan AI
+r.get('/internal/rooms', async (req, res) => {
+  if (config.aiInternalKey && req.headers['x-internal-key'] !== config.aiInternalKey) {
+    throw new HttpError(401, 'X-Internal-Key tidak valid.');
+  }
+  const [{ rows }, property] = await Promise.all([
+    query(`${ROOM_SELECT} WHERE ${PUBLIC_WHERE} ORDER BY r.code LIMIT 100`),
+    getProperty(),
+  ]);
+  const statusMap = {
+    available: 'tersedia',
+    occupied: 'terisi',
+    unconfirmed: 'belum_terkonfirmasi',
+  };
+  const rooms = rows.map((row) => ({
+    room_code: row.code,
+    room_type: row.room_type,
+    house: row.house,
+    floor: 1,
+    gender: 'putra',
+    size_m2: row.size_m2,
+    status: statusMap[row.status] || 'belum_terkonfirmasi',
+    has_ac: Boolean(row.has_ac),
+    price_monthly: row.price_monthly,
+    facilities: (row.facilities || []).map((f) => f.name),
+    updated_at: row.updated_at,
+    is_dummy: false,
   }));
+  res.json({
+    data: {
+      is_dummy: false,
+      property: toPublicProperty(property),
+      rooms,
+    },
+  });
+});
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), config.chatTimeoutMs);
+const chatBody = z.object({
+  message: z.string().trim().min(1).max(1000),
+  session_id: z.string().max(120).optional(),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().min(1).max(2000),
+      }),
+    )
+    .max(12)
+    .optional()
+    .default([]),
+  context: z
+    .object({
+      room_code: z.string().max(20).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+});
 
-    let upstream;
+// POST /api/chat  -> Gabungan Dynamic DB PostgreSQL + Static Knowledge Base RAG AI
+r.post('/chat', limiter(20), async (req, res) => {
+  const { message, session_id, history, context } = chatBody.parse(req.body);
+
+  const [property, { rows }] = await Promise.all([
+    getProperty(),
+    query(`${ROOM_SELECT} WHERE ${PUBLIC_WHERE} ORDER BY r.code LIMIT 100`),
+  ]);
+
+  const rooms = rows.map((row) => mapRoom(row));
+  const waUrl = buildWaUrl(property);
+  const analysis = analyzeDynamicQuery(message, rooms, property);
+  const dynamicResult = buildDynamicAnswer(analysis, rooms, property, waUrl);
+
+  let aiResult = null;
+  if (config.fastapiUrl) {
     try {
-      upstream = await fetch(`${config.fastapiUrl}/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, rooms: facts, property: toPublicProperty(property) }),
-        signal: controller.signal,
+      aiResult = await callAiChat({ message, history, session_id, context, mode: 'rag' });
+    } catch (err) {
+      console.error('[chat] ai upstream error:', err.message);
+    }
+  }
+
+  // 1. Jika AI memblokir pertanyaan di luar konteks atau rute keluhan, prioritaskan guardrail AI
+  if (
+    aiResult &&
+    ((aiResult.intent === 'di_luar_konteks' && Number(aiResult.confidence || 0) >= 0.9) ||
+      aiResult.intent === 'keluhan')
+  ) {
+    return res.json({
+      data: {
+        answer: aiResult.reply,
+        intent: aiResult.intent,
+        confidence: aiResult.confidence,
+        fallback: Boolean(aiResult.fallback),
+        source_type: 'static_kb',
+        sources: aiResult.sources || [],
+        matched_rooms: [],
+        whatsapp_url: waUrl,
+      },
+    });
+  }
+
+  // 2. Jika query memerlukan data aktual database (wilayah, budget, fasilitas, perbandingan, rekomendasi)
+  if (dynamicResult.handled) {
+    const aiHasStaticContext =
+      aiResult &&
+      !aiResult.fallback &&
+      aiResult.intent !== 'tanya_ketersediaan' &&
+      Array.isArray(aiResult.sources) &&
+      aiResult.sources.some((s) => String(s.type || '').startsWith('static') || s.type === 'market_insight');
+
+    if (aiHasStaticContext && (analysis.isRegionSearch || analysis.isRecommend)) {
+      return res.json({
+        data: {
+          answer: `${dynamicResult.answer}\n\n**Informasi Knowledge Base:**\n${aiResult.reply}`,
+          intent: aiResult.intent || 'tanya_ketersediaan',
+          confidence: Math.max(0.85, Number(aiResult.confidence || 0)),
+          fallback: false,
+          source_type: 'hybrid',
+          sources: [...dynamicResult.sources, ...(aiResult.sources || [])],
+          matched_rooms: dynamicResult.matchedRooms,
+          whatsapp_url: waUrl,
+        },
       });
-    } finally {
-      clearTimeout(timer);
     }
 
-    if (!upstream.ok) throw new Error(`FastAPI merespons ${upstream.status}`);
-
-    const data = await upstream.json();
-    if (typeof data.answer !== 'string') throw new Error('Format respons FastAPI tidak valid');
-
-    res.json({ data: { answer: data.answer, fallback: false, whatsapp_url: waUrl } });
-  } catch (err) {
-    console.error('[chat] fallback:', err.message);
-    fallback();
+    return res.json({
+      data: {
+        answer: dynamicResult.answer,
+        intent: analysis.isCompare
+          ? 'banding_kamar'
+          : analysis.isRecommend
+            ? 'rekomendasi_kamar'
+            : 'tanya_ketersediaan',
+        confidence: 0.95,
+        fallback: false,
+        source_type: 'dynamic_db',
+        sources: dynamicResult.sources,
+        matched_rooms: dynamicResult.matchedRooms,
+        whatsapp_url: waUrl,
+      },
+    });
   }
+
+  // 3. Pertanyaan pengetahuan statis / aturan / FAQ dari layanan AI
+  if (aiResult && aiResult.reply) {
+    return res.json({
+      data: {
+        answer: aiResult.reply,
+        intent: aiResult.intent || 'rag',
+        confidence: aiResult.confidence ?? 0.8,
+        fallback: Boolean(aiResult.fallback),
+        source_type: aiResult.fallback ? 'fallback' : 'static_kb',
+        sources: aiResult.sources || [],
+        matched_rooms: [],
+        whatsapp_url: waUrl,
+      },
+    });
+  }
+
+  // 4. Fallback terakhir jika layanan AI tidak aktif & bukan query dinamis
+  return res.json({
+    data: {
+      answer: FAQ_FALLBACK,
+      intent: 'fallback',
+      confidence: 0,
+      fallback: true,
+      source_type: 'fallback',
+      sources: [],
+      matched_rooms: [],
+      whatsapp_url: waUrl,
+    },
+  });
 });
 
 export default r;
