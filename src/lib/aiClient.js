@@ -312,7 +312,8 @@ async function fetchFastApiJson(path, options = {}, timeoutMs = config.aiTimeout
     );
   } catch (err) {
     const isTimeout = err?.name === 'AbortError';
-    throw new HttpError(503, isTimeout ? 'Layanan AI timeout.' : `Gagal terhubung ke layanan AI: ${err.message}`);
+    console.error('[aiClient] network error:', err?.message || err);
+    throw new HttpError(503, isTimeout ? 'Layanan AI timeout.' : 'Layanan AI sedang tidak dapat dihubungi.');
   }
 
   let body = null;

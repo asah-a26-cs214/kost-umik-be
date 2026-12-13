@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeDynamicQuery, buildDynamicAnswer } from './chatDynamic.js';
+import { analyzeDynamicQuery, buildDynamicAnswer, detectFallbackGuardrail } from './chatDynamic.js';
 
 const SAMPLE_PROPERTY = {
   name: 'Kost Umik Susi',
@@ -72,4 +72,52 @@ test('buildDynamicAnswer rejects outside region honestly without fabrication', (
   assert.equal(res.handled, true);
   assert.match(res.answer, /Rungkut/i);
   assert.match(res.answer, /Bandung/i);
+});
+
+test('analyzeDynamicQuery parses decimal million budget correctly (1.5 juta)', () => {
+  const analysis = analyzeDynamicQuery('Cari kamar budget maksimal 1.5 juta', SAMPLE_ROOMS, SAMPLE_PROPERTY);
+  assert.equal(analysis.budgetMax, 1500000);
+});
+
+test('analyzeDynamicQuery handles AC negation and ignores "bulan depan" as house filter', () => {
+  const analysis = analyzeDynamicQuery(
+    'Saya mau masuk bulan depan, ada kamar yang nggak pakai AC?',
+    SAMPLE_ROOMS,
+    SAMPLE_PROPERTY,
+  );
+  assert.equal(analysis.wantsAc, false);
+  assert.equal(analysis.wantsHouse, null);
+  const res = buildDynamicAnswer(analysis, SAMPLE_ROOMS, SAMPLE_PROPERTY, null);
+  assert.equal(res.matchedRooms.length, 1);
+  assert.equal(res.matchedRooms[0].code, 'B1');
+});
+
+test('analyzeDynamicQuery resolves room from page context and history follow-up', () => {
+  const ctxAnalysis = analyzeDynamicQuery('Harganya berapa?', SAMPLE_ROOMS, SAMPLE_PROPERTY, {
+    context: { room_code: 'A1' },
+  });
+  assert.deepEqual(ctxAnalysis.roomCodes, ['A1']);
+
+  const histAnalysis = analyzeDynamicQuery('Fasilitasnya apa saja?', SAMPLE_ROOMS, SAMPLE_PROPERTY, {
+    history: [{ role: 'user', content: 'Cek kamar B1 dong' }],
+  });
+  assert.deepEqual(histAnalysis.roomCodes, ['B1']);
+});
+
+test('buildDynamicAnswer highlights cheapest room and clarifies putra-only for putri query', () => {
+  const analysis = analyzeDynamicQuery('Ada kamar paling murah untuk putri?', SAMPLE_ROOMS, SAMPLE_PROPERTY);
+  const res = buildDynamicAnswer(analysis, SAMPLE_ROOMS, SAMPLE_PROPERTY, null);
+  assert.equal(res.handled, true);
+  assert.match(res.answer, /khusus putra/i);
+  assert.equal(res.matchedRooms[0].code, 'B1');
+});
+
+test('detectFallbackGuardrail catches complaints and OOC even when AI is offline', () => {
+  const complaint = detectFallbackGuardrail('AC kamar A1 rusak dan bocor', SAMPLE_ROOMS, SAMPLE_PROPERTY);
+  assert.equal(complaint.handled, true);
+  assert.equal(complaint.intent, 'keluhan');
+
+  const ooc = detectFallbackGuardrail('Tolong buatkan kode Python sorting array', SAMPLE_ROOMS, SAMPLE_PROPERTY);
+  assert.equal(ooc.handled, true);
+  assert.equal(ooc.intent, 'di_luar_konteks');
 });

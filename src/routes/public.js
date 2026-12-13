@@ -13,7 +13,13 @@ import {
   predictAiPrice,
   resolveDefaultRegionFromProperty,
 } from '../lib/aiClient.js';
-import { analyzeDynamicQuery, buildDynamicAnswer } from '../lib/chatDynamic.js';
+import { analyzeDynamicQuery, buildDynamicAnswer, detectFallbackGuardrail } from '../lib/chatDynamic.js';
+import {
+  cleanProductionReply,
+  hasKbSource,
+  isAiUnableOrTroubleReply,
+  resolveAiRouteMeta,
+} from '../lib/chatHelpers.js';
 
 const r = Router();
 
@@ -249,7 +255,7 @@ const chatBody = z.object({
     .array(
       z.object({
         role: z.enum(['user', 'assistant']),
-        content: z.string().min(1).max(2000),
+        content: z.string().trim().min(1).max(8000).transform((v) => v.slice(0, 2000)),
       }),
     )
     .max(12)
@@ -274,8 +280,9 @@ r.post('/chat', limiter(20), async (req, res) => {
 
   const rooms = rows.map((row) => mapRoom(row));
   const waUrl = buildWaUrl(property);
-  const analysis = analyzeDynamicQuery(message, rooms, property);
+  const analysis = analyzeDynamicQuery(message, rooms, property, { context, history });
   const dynamicResult = buildDynamicAnswer(analysis, rooms, property, waUrl);
+  const guardrailFallback = detectFallbackGuardrail(message, rooms, property, waUrl);
 
   let aiResult = null;
   if (config.fastapiUrl) {
@@ -294,14 +301,30 @@ r.post('/chat', limiter(20), async (req, res) => {
   ) {
     return res.json({
       data: {
-        answer: aiResult.reply,
+        answer: cleanProductionReply(aiResult.reply),
         intent: aiResult.intent,
         confidence: aiResult.confidence,
-        fallback: Boolean(aiResult.fallback),
+        fallback: false,
         source_type: 'static_kb',
-        sources: aiResult.sources || [],
+        sources: [],
         matched_rooms: [],
-        whatsapp_url: waUrl,
+        whatsapp_url: null,
+      },
+    });
+  }
+
+  // Guardrail lokal saat layanan AI mati/tidak aktif agar keluhan atau OOC tidak salah dijawab katalog kamar
+  if (guardrailFallback.handled) {
+    return res.json({
+      data: {
+        answer: cleanProductionReply(guardrailFallback.answer),
+        intent: guardrailFallback.intent,
+        confidence: 0.9,
+        fallback: false,
+        source_type: 'static_kb',
+        sources: [],
+        matched_rooms: [],
+        whatsapp_url: null,
       },
     });
   }
@@ -311,64 +334,61 @@ r.post('/chat', limiter(20), async (req, res) => {
     const aiHasStaticContext =
       aiResult &&
       !aiResult.fallback &&
+      !isAiUnableOrTroubleReply(aiResult.reply) &&
       aiResult.intent !== 'tanya_ketersediaan' &&
-      Array.isArray(aiResult.sources) &&
-      aiResult.sources.some((s) => String(s.type || '').startsWith('static') || s.type === 'market_insight');
+      hasKbSource(aiResult.sources);
 
     if (aiHasStaticContext && (analysis.isRegionSearch || analysis.isRecommend)) {
+      const cleanAiReply = cleanProductionReply(aiResult.reply);
+      const hybridAnswer = cleanAiReply
+        ? `${dynamicResult.answer}\n\n**Informasi Tambahan:**\n${cleanAiReply}`
+        : dynamicResult.answer;
       return res.json({
         data: {
-          answer: `${dynamicResult.answer}\n\n**Informasi Knowledge Base:**\n${aiResult.reply}`,
+          answer: cleanProductionReply(hybridAnswer),
           intent: aiResult.intent || 'tanya_ketersediaan',
           confidence: Math.max(0.85, Number(aiResult.confidence || 0)),
           fallback: false,
           source_type: 'hybrid',
-          sources: [...dynamicResult.sources, ...(aiResult.sources || [])],
+          sources: [],
           matched_rooms: dynamicResult.matchedRooms,
-          whatsapp_url: waUrl,
+          whatsapp_url: null,
         },
       });
     }
 
+    const isDynamicFallback = Boolean(dynamicResult.isFallbackTrouble);
     return res.json({
       data: {
-        answer: dynamicResult.answer,
+        answer: cleanProductionReply(dynamicResult.answer),
         intent: analysis.isCompare
           ? 'banding_kamar'
           : analysis.isRecommend
             ? 'rekomendasi_kamar'
             : 'tanya_ketersediaan',
         confidence: 0.95,
-        fallback: false,
-        source_type: 'dynamic_db',
-        sources: dynamicResult.sources,
+        fallback: isDynamicFallback,
+        source_type: isDynamicFallback ? 'fallback' : 'dynamic_db',
+        sources: [],
         matched_rooms: dynamicResult.matchedRooms,
-        whatsapp_url: waUrl,
+        whatsapp_url: isDynamicFallback ? waUrl : null,
       },
     });
   }
 
   // 3. Pertanyaan pengetahuan statis / aturan / FAQ dari layanan AI
   if (aiResult && aiResult.reply) {
-    const hasKbSources =
-      Array.isArray(aiResult.sources) &&
-      aiResult.sources.some((s) =>
-        ['static_faq', 'static_profile', 'market_insight', 'faq', 'policy'].includes(String(s.type || '')),
-      );
-    const isStandardRoute =
-      !aiResult.fallback ||
-      hasKbSources ||
-      ['sapaan_umum', 'di_luar_konteks', 'keluhan'].includes(String(aiResult.intent || ''));
+    const routeMeta = resolveAiRouteMeta(aiResult);
     return res.json({
       data: {
-        answer: aiResult.reply,
+        answer: cleanProductionReply(aiResult.reply),
         intent: aiResult.intent || 'rag',
         confidence: aiResult.confidence ?? 0.8,
-        fallback: Boolean(aiResult.fallback),
-        source_type: isStandardRoute ? 'static_kb' : 'fallback',
-        sources: aiResult.sources || [],
+        fallback: routeMeta.fallback,
+        source_type: routeMeta.sourceType,
+        sources: [],
         matched_rooms: [],
-        whatsapp_url: waUrl,
+        whatsapp_url: routeMeta.shouldShowWhatsapp ? waUrl : null,
       },
     });
   }
