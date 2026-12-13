@@ -6,7 +6,7 @@ import {
   renderShareHtml,
 } from './shareMeta.js';
 
-test('buildRoomShareMeta menyusun judul, deskripsi harga/fasilitas, dan og:image sampul', () => {
+test('buildRoomShareMeta menyusun judul, deskripsi harga/fasilitas, dan og:image thumbnail terkompresi', () => {
   const room = {
     code: 'B-16',
     room_type: 'Non AC',
@@ -24,26 +24,37 @@ test('buildRoomShareMeta menyusun judul, deskripsi harga/fasilitas, dan og:image
   };
   const property = { name: 'Kost Umik Susi' };
 
-  const meta = buildRoomShareMeta(room, property, 'https://kost-umik-web.example.com/kamar/B-16');
+  const meta = buildRoomShareMeta(room, property, 'https://kost-umik-web.example.com/kamar/B-16', {
+    imageUrlOverride: 'https://kost-umik-web.example.com/share/kamar/B-16/image',
+  });
   assert.equal(meta.title, 'Kamar B-16 (Non AC) | Kost Umik Susi');
   assert.equal(
     meta.description,
     'Rp600.000 per bulan. Tipe Non AC, rumah depan, tanpa AC. Fasilitas: Kasur, Lemari.',
   );
-  assert.equal(meta.imageUrl, 'https://storage.googleapis.com/bucket/cover.jpg');
+  assert.equal(meta.imageUrl, 'https://kost-umik-web.example.com/share/kamar/B-16/image');
+  assert.equal(meta.imageWidth, 800);
+  assert.equal(meta.imageHeight, 600);
 });
 
-test('renderShareHtml melakukan escape HTML dan menyertakan og:image', () => {
+test('renderShareHtml melakukan escape HTML dan menyertakan meta lengkap og:image untuk WhatsApp', () => {
   const html = renderShareHtml({
     siteName: 'Kost Umik Susi',
     title: 'Kamar <D-01> & "AC"',
     description: 'Rp1.000.000 per bulan.',
-    imageUrl: 'https://storage.googleapis.com/bucket/cover.jpg',
+    imageUrl: 'https://kost-umik-web.example.com/share/kamar/D-01/image',
+    imageType: 'image/jpeg',
+    imageWidth: 800,
+    imageHeight: 600,
     canonicalUrl: 'https://kost-umik-web.example.com/kamar/D-01',
   });
 
   assert.match(html, /og:title" content="Kamar &lt;D-01&gt; &amp; &quot;AC&quot;"/);
-  assert.match(html, /og:image" content="https:\/\/storage\.googleapis\.com\/bucket\/cover\.jpg"/);
+  assert.match(html, /og:image" content="https:\/\/kost-umik-web\.example\.com\/share\/kamar\/D-01\/image"/);
+  assert.match(html, /og:image:secure_url" content="https:\/\/kost-umik-web\.example\.com\/share\/kamar\/D-01\/image"/);
+  assert.match(html, /og:image:width" content="800"/);
+  assert.match(html, /og:image:height" content="600"/);
+  assert.match(html, /rel="image_src"/);
   assert.match(html, /twitter:card" content="summary_large_image"/);
 });
 

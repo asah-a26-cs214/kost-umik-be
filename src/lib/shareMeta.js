@@ -12,7 +12,12 @@ function formatRupiah(amount) {
   return `Rp${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(Number(amount))}`;
 }
 
-export function buildRoomShareMeta(room, property, canonicalUrl) {
+export function getRoomCoverUrl(room) {
+  const photos = Array.isArray(room?.photos) ? room.photos : [];
+  return photos.find((p) => p?.is_cover)?.url || photos[0]?.url || '';
+}
+
+export function buildRoomShareMeta(room, property, canonicalUrl, { imageUrlOverride = null } = {}) {
   const propertyName = property?.name?.trim() || 'Kost Umik Susi';
   const title = `Kamar ${room.code} (${room.room_type}) | ${propertyName}`;
 
@@ -33,19 +38,22 @@ export function buildRoomShareMeta(room, property, canonicalUrl) {
   }
 
   const description = parts.join(' ');
-  const photos = Array.isArray(room.photos) ? room.photos : [];
-  const imageUrl = photos.find((p) => p?.is_cover)?.url || photos[0]?.url || '';
+  const rawCoverUrl = getRoomCoverUrl(room);
+  const imageUrl = rawCoverUrl ? imageUrlOverride || rawCoverUrl : '';
 
   return {
     siteName: propertyName,
     title,
     description,
     imageUrl,
+    imageType: imageUrl ? 'image/jpeg' : '',
+    imageWidth: imageUrl && imageUrlOverride ? 800 : null,
+    imageHeight: imageUrl && imageUrlOverride ? 600 : null,
     canonicalUrl,
   };
 }
 
-export function buildCatalogShareMeta(property, rooms, canonicalUrl) {
+export function buildCatalogShareMeta(property, rooms, canonicalUrl, { imageUrlOverride = null } = {}) {
   const propertyName = property?.name?.trim() || 'Kost Umik Susi';
   const availableCount = Array.isArray(rooms)
     ? rooms.filter((r) => r.status === 'available').length
@@ -54,33 +62,65 @@ export function buildCatalogShareMeta(property, rooms, canonicalUrl) {
   const title = `Katalog Kamar | ${propertyName}`;
   const description = `${propertyName} — ${address}. ${availableCount} kamar tersedia. Lihat foto, harga, fasilitas, dan hubungi pengelola via WhatsApp.`;
 
-  let imageUrl = '';
+  let rawCoverUrl = '';
   if (Array.isArray(rooms)) {
     for (const room of rooms) {
-      const cover = room.photos?.find((p) => p?.is_cover)?.url || room.photos?.[0]?.url;
+      const cover = getRoomCoverUrl(room);
       if (cover) {
-        imageUrl = cover;
+        rawCoverUrl = cover;
         break;
       }
     }
   }
+
+  const imageUrl = rawCoverUrl ? imageUrlOverride || rawCoverUrl : '';
 
   return {
     siteName: propertyName,
     title,
     description,
     imageUrl,
+    imageType: imageUrl ? 'image/jpeg' : '',
+    imageWidth: imageUrl && imageUrlOverride ? 800 : null,
+    imageHeight: imageUrl && imageUrlOverride ? 600 : null,
     canonicalUrl,
   };
 }
 
-export function renderShareHtml({ siteName, title, description, imageUrl, canonicalUrl }) {
+export function renderShareHtml({
+  siteName,
+  title,
+  description,
+  imageUrl,
+  imageType = 'image/jpeg',
+  imageWidth = null,
+  imageHeight = null,
+  canonicalUrl,
+}) {
   const safeSiteName = escapeHtml(siteName || 'Kost Umik Susi');
   const safeTitle = escapeHtml(title);
   const safeDescription = escapeHtml(description);
   const safeUrl = escapeHtml(canonicalUrl);
   const safeImage = imageUrl ? escapeHtml(imageUrl) : '';
+  const isHttpsImage = /^https:\/\//i.test(imageUrl || '');
   const twitterCard = safeImage ? 'summary_large_image' : 'summary';
+
+  const imageMetaLines = [];
+  if (safeImage) {
+    imageMetaLines.push(`    <meta property="og:image" content="${safeImage}" />`);
+    if (isHttpsImage) {
+      imageMetaLines.push(`    <meta property="og:image:secure_url" content="${safeImage}" />`);
+    }
+    if (imageType) {
+      imageMetaLines.push(`    <meta property="og:image:type" content="${escapeHtml(imageType)}" />`);
+    }
+    if (imageWidth && imageHeight) {
+      imageMetaLines.push(`    <meta property="og:image:width" content="${Number(imageWidth)}" />`);
+      imageMetaLines.push(`    <meta property="og:image:height" content="${Number(imageHeight)}" />`);
+    }
+    imageMetaLines.push(`    <meta property="og:image:alt" content="${safeTitle}" />`);
+    imageMetaLines.push(`    <link rel="image_src" href="${safeImage}" />`);
+  }
 
   return `<!doctype html>
 <html lang="id">
@@ -95,7 +135,7 @@ export function renderShareHtml({ siteName, title, description, imageUrl, canoni
     <meta property="og:title" content="${safeTitle}" />
     <meta property="og:description" content="${safeDescription}" />
     <meta property="og:url" content="${safeUrl}" />
-${safeImage ? `    <meta property="og:image" content="${safeImage}" />\n    <meta property="og:image:alt" content="${safeTitle}" />\n` : ''}    <meta name="twitter:card" content="${twitterCard}" />
+${imageMetaLines.length ? `${imageMetaLines.join('\n')}\n` : ''}    <meta name="twitter:card" content="${twitterCard}" />
     <meta name="twitter:title" content="${safeTitle}" />
     <meta name="twitter:description" content="${safeDescription}" />
 ${safeImage ? `    <meta name="twitter:image" content="${safeImage}" />\n` : ''}    <link rel="canonical" href="${safeUrl}" />
