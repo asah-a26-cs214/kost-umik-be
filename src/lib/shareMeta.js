@@ -90,11 +90,12 @@ export function renderShareHtml({ siteName, title, description, imageUrl, canoni
     <title>${safeTitle}</title>
     <meta name="description" content="${safeDescription}" />
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="id_ID" />
     <meta property="og:site_name" content="${safeSiteName}" />
     <meta property="og:title" content="${safeTitle}" />
     <meta property="og:description" content="${safeDescription}" />
     <meta property="og:url" content="${safeUrl}" />
-${safeImage ? `    <meta property="og:image" content="${safeImage}" />\n` : ''}    <meta name="twitter:card" content="${twitterCard}" />
+${safeImage ? `    <meta property="og:image" content="${safeImage}" />\n    <meta property="og:image:alt" content="${safeTitle}" />\n` : ''}    <meta name="twitter:card" content="${twitterCard}" />
     <meta name="twitter:title" content="${safeTitle}" />
     <meta name="twitter:description" content="${safeDescription}" />
 ${safeImage ? `    <meta name="twitter:image" content="${safeImage}" />\n` : ''}    <link rel="canonical" href="${safeUrl}" />

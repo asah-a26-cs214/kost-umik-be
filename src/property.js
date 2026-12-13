@@ -2,8 +2,8 @@ import { query } from './db.js';
 import { config } from './config.js';
 
 export const DEFAULT_ROOM_WA_TEMPLATE =
-  'Halo, saya ingin bertanya tentang kamar {kode} ({tipe}) di {kost}. Apakah kamar ini masih tersedia?';
-const GENERIC_TEMPLATE = 'Halo, saya ingin bertanya tentang kamar kost.';
+  'Halo pengelola *{kost}* 👋\n\nSaya tertarik dengan kamar berikut dari katalog online:\n• *Kode Kamar:* {kode}\n• *Tipe:* {tipe}{bangunan}\n• *Harga:* {harga}\n\nApakah kamar *{kode}* masih tersedia dan boleh info jadwal survei lokasinya? Terima kasih 🙏';
+const GENERIC_TEMPLATE = 'Halo pengelola Kost Umik Susi 👋, saya ingin bertanya tentang ketersediaan kamar kost.';
 
 export async function getProperty() {
   const { rows } = await query('SELECT * FROM property_settings WHERE id = 1');
@@ -23,15 +23,30 @@ export function buildRoomDetailUrl(code, webBaseUrl = config.publicWebUrl) {
   return `${base}/kamar/${encodeURIComponent(code)}`;
 }
 
+function formatPriceMonthly(price) {
+  if (!Number.isFinite(Number(price))) return '-';
+  return `Rp${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(Number(price))} / bulan`;
+}
+
+function formatHouseSuffix(house) {
+  if (!house) return '';
+  const clean = String(house).trim();
+  if (!clean) return '';
+  const capitalized = clean.charAt(0).toUpperCase() + clean.slice(1);
+  return ` (Bangunan ${capitalized})`;
+}
+
 /**
- * Membentuk teks pesan WhatsApp yang selalu memuat kode, tipe kamar, nama kost,
- * dan tautan halaman detail kamar agar WhatsApp menampilkan rich preview.
+ * Membentuk teks pesan WhatsApp yang ramah, terstruktur, dan informatif:
+ * memuat kode kamar, tipe, bangunan, harga, nama kost, serta tautan detail kamar.
  */
 export function buildWaMessage(property, room = null, { webBaseUrl = config.publicWebUrl } = {}) {
   const propertyName = property?.name?.trim() || 'Kost Umik Susi';
   if (!room) return GENERIC_TEMPLATE;
 
   const roomUrl = buildRoomDetailUrl(room.code, webBaseUrl);
+  const priceText = formatPriceMonthly(room.price_monthly);
+  const houseSuffix = formatHouseSuffix(room.house);
   const rawTemplate = (property?.wa_message_template || '').trim();
   const hasRoomPlaceholders = /\{(kode|code|tipe|room_type)\}/i.test(rawTemplate);
   const baseTemplate = hasRoomPlaceholders ? rawTemplate : DEFAULT_ROOM_WA_TEMPLATE;
@@ -39,8 +54,10 @@ export function buildWaMessage(property, room = null, { webBaseUrl = config.publ
   let text = baseTemplate
     .replaceAll('{kode}', room.code)
     .replaceAll('{code}', room.code)
-    .replaceAll('{tipe}', room.room_type)
-    .replaceAll('{room_type}', room.room_type)
+    .replaceAll('{tipe}', room.room_type || '')
+    .replaceAll('{room_type}', room.room_type || '')
+    .replaceAll('{bangunan}', houseSuffix)
+    .replaceAll('{harga}', priceText)
     .replaceAll('{kost}', propertyName)
     .replaceAll('{nama_kost}', propertyName)
     .replaceAll('{url}', roomUrl)
