@@ -1,7 +1,9 @@
 import { query } from './db.js';
+import { config } from './config.js';
 
-const DEFAULT_TEMPLATE = 'Halo, saya tertarik dengan kamar {kode} (tipe {tipe}). Apakah masih tersedia?';
-const GENERIC_TEMPLATE = 'Halo, saya ingin bertanya tentang kamar kost.';
+export const DEFAULT_ROOM_WA_TEMPLATE =
+  'Halo pengelola *{kost}* 👋\n\nSaya tertarik dengan kamar berikut dari katalog online:\n• *Kode Kamar:* {kode}\n• *Tipe:* {tipe}{bangunan}\n• *Harga:* {harga}\n\nApakah kamar *{kode}* masih tersedia dan boleh info jadwal survei lokasinya? Terima kasih 🙏';
+const GENERIC_TEMPLATE = 'Halo pengelola Kost Umik Susi 👋, saya ingin bertanya tentang ketersediaan kamar kost.';
 
 export async function getProperty() {
   const { rows } = await query('SELECT * FROM property_settings WHERE id = 1');
@@ -15,14 +17,64 @@ export function toPublicProperty(property) {
   return rest;
 }
 
-/** Tautan wa.me dengan pesan template yang memuat kode dan tipe kamar (FR-04). */
-export function buildWaUrl(property, room = null) {
-  if (!property?.whatsapp_number) return null;
+export function buildRoomDetailUrl(code, webBaseUrl = config.publicWebUrl) {
+  const base = String(webBaseUrl || '').trim().replace(/\/$/, '');
+  if (!base || !code) return '';
+  return `${base}/kamar/${encodeURIComponent(code)}`;
+}
 
-  const template = property.wa_message_template || DEFAULT_TEMPLATE;
-  const text = room
-    ? template.replaceAll('{kode}', room.code).replaceAll('{tipe}', room.room_type)
-    : GENERIC_TEMPLATE;
+function formatPriceMonthly(price) {
+  if (!Number.isFinite(Number(price))) return '-';
+  return `Rp${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(Number(price))} / bulan`;
+}
 
-  return `https://wa.me/${property.whatsapp_number}?text=${encodeURIComponent(text)}`;
+function formatHouseSuffix(house) {
+  if (!house) return '';
+  const clean = String(house).trim();
+  if (!clean) return '';
+  const capitalized = clean.charAt(0).toUpperCase() + clean.slice(1);
+  return ` (Bangunan ${capitalized})`;
+}
+
+/**
+ * Membentuk teks pesan WhatsApp yang ramah, terstruktur, dan informatif:
+ * memuat kode kamar, tipe, bangunan, harga, nama kost, serta tautan detail kamar.
+ */
+export function buildWaMessage(property, room = null, { webBaseUrl = config.publicWebUrl } = {}) {
+  const propertyName = property?.name?.trim() || 'Kost Umik Susi';
+  if (!room) return GENERIC_TEMPLATE;
+
+  const roomUrl = buildRoomDetailUrl(room.code, webBaseUrl);
+  const priceText = formatPriceMonthly(room.price_monthly);
+  const houseSuffix = formatHouseSuffix(room.house);
+  const rawTemplate = (property?.wa_message_template || '').trim();
+  const hasRoomPlaceholders = /\{(kode|code|tipe|room_type)\}/i.test(rawTemplate);
+  const baseTemplate = hasRoomPlaceholders ? rawTemplate : DEFAULT_ROOM_WA_TEMPLATE;
+
+  let text = baseTemplate
+    .replaceAll('{kode}', room.code)
+    .replaceAll('{code}', room.code)
+    .replaceAll('{tipe}', room.room_type || '')
+    .replaceAll('{room_type}', room.room_type || '')
+    .replaceAll('{bangunan}', houseSuffix)
+    .replaceAll('{harga}', priceText)
+    .replaceAll('{kost}', propertyName)
+    .replaceAll('{nama_kost}', propertyName)
+    .replaceAll('{url}', roomUrl)
+    .trim();
+
+  if (roomUrl && !text.includes(roomUrl)) {
+    text = `${text}\n${roomUrl}`;
+  }
+
+  return text;
+}
+
+/** Tautan wa.me dengan pesan template yang memuat kode, tipe kamar, dan URL detail (FR-04). */
+export function buildWaUrl(property, room = null, options = {}) {
+  const phone = String(property?.whatsapp_number || '').replace(/[^0-9]/g, '');
+  if (!phone) return null;
+
+  const text = buildWaMessage(property, room, options);
+  return `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
 }

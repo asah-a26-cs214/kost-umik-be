@@ -23,6 +23,11 @@ const rawOrigins = (process.env.CORS_ORIGIN ?? 'http://localhost:5173')
   .map((o) => o.trim())
   .filter(Boolean);
 
+const defaultPublicWebUrl =
+  rawOrigins.find((o) => /^https?:\/\//i.test(o) && !/localhost|127\.0\.0\.1/i.test(o)) ||
+  rawOrigins[0] ||
+  'https://kost-umik-web-occyelso6q-et.a.run.app';
+
 export const config = {
   port: Number(process.env.PORT ?? 3000),
   databaseUrl: process.env.DATABASE_URL ?? '',
@@ -36,6 +41,7 @@ export const config = {
   cookieSecure: process.env.COOKIE_SECURE === 'true',
   uploadDir: process.env.UPLOAD_DIR ?? 'uploads',
   publicBaseUrl: (process.env.PUBLIC_BASE_URL ?? '').replace(/\/$/, ''),
+  publicWebUrl: (process.env.PUBLIC_WEB_URL ?? defaultPublicWebUrl).replace(/\/$/, ''),
   gcsBucketName: (process.env.GCS_BUCKET_NAME ?? '').trim(),
   gcsPublicBaseUrl: (process.env.GCS_PUBLIC_BASE_URL ?? '').replace(/\/$/, ''),
   fastapiUrl: (process.env.FASTAPI_URL ?? process.env.AI_API_URL ?? '').replace(/\/$/, ''),

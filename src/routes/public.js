@@ -66,11 +66,11 @@ r.get('/rooms', async (req, res) => {
 // GET /api/rooms/popular  (FR-07: hanya dari data acuan yang disetujui)
 r.get('/rooms/popular', async (_req, res) => {
   const { rows: refs } = await query(
-    `SELECT r.id
+    `SELECT r.id, p.metric, p.period, p.value::float AS value, p.source
      FROM popularity_reference p
      JOIN rooms r ON r.id = p.room_id
      WHERE p.metric = $1 AND ${PUBLIC_WHERE}
-     ORDER BY p.value DESC, r.code
+     ORDER BY p.value DESC, r.code ASC
      LIMIT 5`,
     [BEST_SELLER_METRIC],
   );
@@ -78,6 +78,7 @@ r.get('/rooms/popular', async (_req, res) => {
   if (!refs.length) {
     return res.json({
       data: [],
+      meta: null,
       message: 'Data acuan belum tersedia; kamar paling diminati belum bisa divalidasi.',
     });
   }
@@ -85,9 +86,41 @@ r.get('/rooms/popular', async (_req, res) => {
   const ids = refs.map((x) => x.id);
   const { rows } = await query(`${ROOM_SELECT} WHERE r.id = ANY($1::int[]) AND ${PUBLIC_WHERE}`, [ids]);
   const byId = new Map(rows.map((row) => [row.id, row]));
-  const data = ids.filter((id) => byId.has(id)).map((id) => mapRoom(byId.get(id)));
 
-  res.json({ data, message: null });
+  let lastValue = null;
+  let lastRank = 0;
+  const data = [];
+  for (const ref of refs) {
+    const row = byId.get(ref.id);
+    if (!row) continue;
+
+    const position = data.length + 1;
+    const rank = lastValue !== null && ref.value === lastValue ? lastRank : position;
+    lastValue = ref.value;
+    lastRank = rank;
+
+    const room = mapRoom(row);
+    room.popularity = {
+      rank,
+      metric: ref.metric,
+      period: ref.period,
+      value: ref.value,
+      source: ref.source,
+    };
+    data.push(room);
+  }
+
+  const firstRef = refs[0];
+  res.json({
+    data,
+    meta: {
+      metric: firstRef.metric,
+      period: firstRef.period,
+      source: firstRef.source,
+      tie_rule: 'Nilai seri diberi peringkat sama dan diurutkan berdasarkan kode kamar.',
+    },
+    message: null,
+  });
 });
 
 // GET /api/rooms/:code  (detail + tautan WhatsApp)
