@@ -32,7 +32,15 @@ app.get('/health', async (_req, res) => {
 });
 
 if (!config.gcsBucketName) {
-  app.use('/uploads', express.static(path.resolve(config.uploadDir), { dotfiles: 'deny', index: false }));
+  app.use(
+    '/uploads',
+    express.static(path.resolve(config.uploadDir), {
+      dotfiles: 'deny',
+      index: false,
+      maxAge: '365d',
+      immutable: true,
+    }),
+  );
 }
 
 app.use('/share', shareRouter);

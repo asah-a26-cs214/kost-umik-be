@@ -66,6 +66,7 @@ r.get('/rooms', async (req, res) => {
   }
 
   const { rows } = await query(`${ROOM_SELECT} WHERE ${where.join(' AND ')} ORDER BY r.code`, params);
+  res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
   res.json({ data: rows.map((row) => mapRoom(row)) });
 });
 
@@ -117,6 +118,7 @@ r.get('/rooms/popular', async (_req, res) => {
   }
 
   const firstRef = refs[0];
+  res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
   res.json({
     data,
     meta: {
@@ -145,6 +147,7 @@ r.get('/rooms/:code', async (req, res) => {
 
 // GET /api/property
 r.get('/property', async (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
   res.json({ data: toPublicProperty(await getProperty()) });
 });
 

@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS room_photos (
 );
 -- Satu sampul per kamar
 CREATE UNIQUE INDEX IF NOT EXISTS one_cover_per_room ON room_photos (room_id) WHERE is_cover;
+CREATE INDEX IF NOT EXISTS rooms_public_listing_idx ON rooms (is_active, verification_status, code);
+CREATE INDEX IF NOT EXISTS room_photos_order_idx ON room_photos (room_id, sort_order, id);
 
 CREATE TABLE IF NOT EXISTS property_settings (
   id                  INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
