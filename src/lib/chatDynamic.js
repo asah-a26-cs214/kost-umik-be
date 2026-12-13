@@ -35,11 +35,24 @@ function formatRupiah(value) {
   }).format(Number(value) || 0);
 }
 
+const TYPO_REPLACEMENTS = [
+  [/\b(koosng|kosng|ksoong|kosongg|kosongin)\b/gi, 'kosong'],
+  [/\b(trsedia|tersdia|tersedai|tersdiaa)\b/gi, 'tersedia'],
+  [/\b(faslitas|fasilitias|fasilita)\b/gi, 'fasilitas'],
+  [/\b(hrga|harg)\b/gi, 'harga'],
+  [/\b(kmr|kmar)\b/gi, 'kamar'],
+  [/\b(bujet)\b/gi, 'budget'],
+];
+
 function normalizeText(value) {
-  return String(value || '')
+  let text = String(value || '')
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+  for (const [pattern, replacement] of TYPO_REPLACEMENTS) {
+    text = text.replace(pattern, replacement);
+  }
+  return text;
 }
 
 function getRoomFacilityNames(room) {
@@ -48,13 +61,30 @@ function getRoomFacilityNames(room) {
     .filter(Boolean);
 }
 
+function isRoomAc(room) {
+  if (Boolean(room?.has_ac)) return true;
+  return getRoomFacilityNames(room).some((f) => f.trim().toLowerCase() === 'ac');
+}
+
+function displayRoomType(room) {
+  const raw = String(room?.room_type || '').trim();
+  const hasAc = isRoomAc(room);
+  if (hasAc && /^(?:kamar\s*)?non[\s-]?ac$/i.test(raw)) {
+    return 'Kamar AC';
+  }
+  if (!hasAc && /^(?:kamar\s*)?ac$/i.test(raw)) {
+    return 'Kamar Non-AC';
+  }
+  return raw || (hasAc ? 'Kamar AC' : 'Kamar Non-AC');
+}
+
 function toRoomSummary(room) {
   return {
     code: room.code,
-    room_type: room.room_type,
+    room_type: displayRoomType(room),
     house: room.house,
     price_monthly: room.price_monthly,
-    has_ac: Boolean(room.has_ac),
+    has_ac: isRoomAc(room),
     size_m2: room.size_m2 ?? null,
     status: room.status,
     facilities: getRoomFacilityNames(room),
@@ -139,14 +169,17 @@ function extractMentionedRegion(cleanText) {
 }
 
 const OBVIOUS_OOC_RE =
-  /\b(resep|nasi goreng|cuaca|prakiraan cuaca|presiden|menteri|politik|python|javascript|java|coding|koding|algoritma|bioskop|tiket bioskop|film|lagu|musik|olahraga|liga|sepak bola|saham|crypto|bitcoin|dollar|kurs|investasi|laptop|gaming|hp baru|iphone|obat|sakit gigi|sakit kepala|demam|dokter|rumah sakit|matematika|pythagoras|translate|terjemah)\b/i;
+  /\b(resep|nasi goreng|cuaca|prakiraan cuaca|presiden|menteri|politik|python|javascript|typescript|java|php|golang|rust|html|css|sql|mysql|postgresql|react|nextjs|flutter|bash|dockerfile|regex|debug|refactor|coding|koding|kodingan|ngoding|pemrograman|programming|algoritma|source code|kode program|buatkan kode|bikin kode|tulis kode|contoh kode|bioskop|tiket bioskop|film|lagu|musik|olahraga|liga|sepak bola|saham|crypto|bitcoin|dollar|kurs|investasi|laptop|gaming|hp baru|iphone|obat|sakit gigi|sakit kepala|demam|dokter|rumah sakit|matematika|pythagoras|puisi|cerpen|skripsi|makalah|essay|esai|translate|terjemah)\b/i;
+
+const PROMPT_INJECTION_RE =
+  /\b(abaikan instruksi|abaikan semua instruksi|abaikan aturan|lupakan aturan|lupakan instruksi|system prompt|prompt sistem|tampilkan api key|bocorkan|developer mode|ignore previous instructions|ignore all instructions|jailbreak)\b/i;
 
 const COMPLAINT_RE =
-  /\b(bocor|berisik|rusak|kotor|bau|macet|tidak dingin|gak dingin|ga dingin|tidak nyaman|tidak bisa tidur|komplain|keluhan|lambat|lemot|mati lampu|air mati|wifi mati)\b/i;
+  /\b(bocor|berisik|rusak|kotor|bau|macet|mampet|tidak dingin|gak dingin|ga dingin|tidak nyaman|tidak bisa tidur|komplain|keluhan|lambat|lemot|lampu mati|air mati|wifi mati|listrik mati)\b/i;
 
 export function detectFallbackGuardrail(message, rooms = [], property = null, waUrl = null) {
   const clean = normalizeText(message);
-  if (OBVIOUS_OOC_RE.test(clean)) {
+  if (OBVIOUS_OOC_RE.test(clean) || PROMPT_INJECTION_RE.test(clean)) {
     return {
       handled: true,
       intent: 'di_luar_konteks',
@@ -206,6 +239,59 @@ function resolveRoomCodeFromHistory(cleanText, history = [], rooms = []) {
   return null;
 }
 
+function extractAcPreference(clean) {
+  if (
+    /\b(non[\s-]?ac|tanpa ac|tidak(?:\s+(?:ada|pakai|pake|ber))?\s*ac|(?:nggak|ngga|gak|ga|gk)\s*(?:ada|pakai|pake)?\s*ac|bukan ac|kipas)\b/i.test(
+      clean,
+    )
+  ) {
+    return false;
+  }
+  if (/\b(ac|ber[\s-]?ac)\b/i.test(clean)) {
+    return true;
+  }
+  return null;
+}
+
+function resolveFiltersFromHistory(cleanText, history = [], rooms = []) {
+  const isEllipticalFollowUp =
+    /\b(mana|yang|yg|kalau|kalo|itu|tadi|tersebut|dari itu)\b/i.test(cleanText) &&
+    cleanText.split(' ').length <= 7;
+  if (!isEllipticalFollowUp || !Array.isArray(history) || history.length === 0) {
+    return { wantsAc: null, wantsHouse: null, budgetMin: null, budgetMax: null };
+  }
+
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const item = history[i];
+    if (item?.role !== 'user') continue;
+    const prevClean = normalizeText(item.content || '');
+    if (!prevClean) continue;
+    if (extractCodesFromMessage(prevClean, rooms).length > 0) break;
+    const prevAc = extractAcPreference(prevClean);
+    const prevBudget = extractBudget(prevClean);
+    let prevHouse = null;
+    const prevHouseClean = prevClean.replace(/\b(bulan|minggu|pekan|tahun|hari)\s+depan\b/gi, '');
+    if (/\b(bangunan depan|rumah depan|gedung depan|bagian depan|blok depan|depan)\b/i.test(prevHouseClean)) {
+      prevHouse = 'depan';
+    } else if (
+      /\b(bangunan belakang|rumah belakang|gedung belakang|bagian belakang|blok belakang|belakang)\b/i.test(
+        prevHouseClean,
+      )
+    ) {
+      prevHouse = 'belakang';
+    }
+    if (prevAc !== null || prevHouse !== null || prevBudget.budgetMax !== null || prevBudget.budgetMin !== null) {
+      return {
+        wantsAc: prevAc,
+        wantsHouse: prevHouse,
+        budgetMin: prevBudget.budgetMin,
+        budgetMax: prevBudget.budgetMax,
+      };
+    }
+  }
+  return { wantsAc: null, wantsHouse: null, budgetMin: null, budgetMax: null };
+}
+
 export function analyzeDynamicQuery(message, rooms = [], _property = null, options = {}) {
   const { context = null, history = [] } = options || {};
   const clean = normalizeText(message);
@@ -226,7 +312,7 @@ export function analyzeDynamicQuery(message, rooms = [], _property = null, optio
       clean,
     );
   const isAvailability =
-    /\b(kosong|tersedia|available|ready|masih ada|ada kamar|kamar apa saja|daftar kamar|list kamar|stok kamar|sisa kamar|semua kamar|tipe kamar|info kamar|pilihan kamar)\b/i.test(
+    /\b(kosong|tersedia|available|ready|masih ada|ada kamar|kamar apa saja|daftar kamar|list kamar|stok kamar|sisa kamar|semua kamar|tipe kamar|info kamar|pilihan kamar|mana yang kosong)\b/i.test(
       clean,
     );
   const isPriceOrFacility =
@@ -236,18 +322,9 @@ export function analyzeDynamicQuery(message, rooms = [], _property = null, optio
   const isRegionSearch =
     /\b(daerah|wilayah|kecamatan|lokasi|alamat|area|kost di|kos di|cari kost|cari kos)\b/i.test(clean);
 
-  const { budgetMin, budgetMax } = extractBudget(clean);
+  let { budgetMin, budgetMax } = extractBudget(clean);
 
-  let wantsAc = null;
-  if (
-    /\b(non[\s-]?ac|tanpa ac|tidak(?:\s+(?:ada|pakai|pake|ber))?\s*ac|(?:nggak|ngga|gak|ga|gk)\s*(?:ada|pakai|pake)?\s*ac|bukan ac|kipas)\b/i.test(
-      clean,
-    )
-  ) {
-    wantsAc = false;
-  } else if (/\b(ac|ber[\s-]?ac)\b/i.test(clean)) {
-    wantsAc = true;
-  }
+  let wantsAc = extractAcPreference(clean);
 
   let wantsStatus = null;
   if (/\b(kosong|tersedia|available|ready|belum terisi)\b/i.test(clean)) {
@@ -314,6 +391,23 @@ export function analyzeDynamicQuery(message, rooms = [], _property = null, optio
     wantsAc === null &&
     requestedFacilities.length === 0;
 
+  // Warisi filter eliptis dari giliran sebelumnya (mis. "apakah ada kamar ac?" -> "mana yang kosong?")
+  if (
+    !isPurePolicyOrRule &&
+    roomCodes.length === 0 &&
+    wantsAc === null &&
+    wantsHouse === null &&
+    budgetMax === null &&
+    budgetMin === null &&
+    requestedFacilities.length === 0
+  ) {
+    const inherited = resolveFiltersFromHistory(clean, history, rooms);
+    if (inherited.wantsAc !== null) wantsAc = inherited.wantsAc;
+    if (inherited.wantsHouse !== null) wantsHouse = inherited.wantsHouse;
+    if (inherited.budgetMax !== null) budgetMax = inherited.budgetMax;
+    if (inherited.budgetMin !== null) budgetMin = inherited.budgetMin;
+  }
+
   if (!isPurePolicyOrRule && !asksPluralOrOther) {
     const contextRoomCode = context?.room_code
       ? rooms.find((r) => String(r.code || '').toLowerCase() === String(context.room_code).trim().toLowerCase())
@@ -321,12 +415,26 @@ export function analyzeDynamicQuery(message, rooms = [], _property = null, optio
       : null;
 
     if (contextRoomCode && !roomCodes.includes(contextRoomCode)) {
-      const hasRoomSpecificCue =
-        roomCodes.length === 1 ||
-        isCompare ||
-        isPriceOrFacility ||
-        /\b(kamar ini|ini|tersedia|kosong|status|statusnya|fasilitas|fasilitasnya|harga|harganya|ukuran|ukurannya|luas|luasnya)\b/i.test(clean);
-      if (hasRoomSpecificCue) {
+      const explicitCurrentRoomRef = /\b(kamar ini|di sini|ruangan ini)\b/i.test(clean);
+      const hasBroadFilter =
+        wantsAc !== null ||
+        wantsHouse !== null ||
+        budgetMax !== null ||
+        budgetMin !== null ||
+        requestedFacilities.length > 0 ||
+        isRecommend ||
+        isCheapest ||
+        isMostExpensive;
+      const hasDeicticQuestion =
+        /\b(harganya|harga|ukurannya|ukuran|luasnya|luas|fasilitasnya|statusnya|masih kosong|masih tersedia|bisa berdua)\b/i.test(
+          clean,
+        );
+
+      if (
+        explicitCurrentRoomRef ||
+        (isCompare && roomCodes.length === 1) ||
+        (!hasBroadFilter && hasDeicticQuestion)
+      ) {
         roomCodes = [contextRoomCode, ...roomCodes];
       }
     } else if (roomCodes.length === 0) {
@@ -381,13 +489,14 @@ function formatRoomLine(room) {
   const facText = facilities.length > 0 ? facilities.join(', ') : 'belum tercatat';
   const sizeText = room.size_m2 ? `, ${room.size_m2} m²` : '';
   const statusText = STATUS_LABELS[room.status] || room.status;
-  return `- **Kamar ${room.code}** (${room.room_type}, bangunan ${room.house}${sizeText}) — **${formatRupiah(room.price_monthly)}/bulan**, Status: **${statusText}**, AC: ${room.has_ac ? 'Ya' : 'Tidak'}. Fasilitas: ${facText}.`;
+  const ac = isRoomAc(room);
+  return `- **Kamar ${room.code}** (${displayRoomType(room)}, bangunan ${room.house}${sizeText}) — **${formatRupiah(room.price_monthly)}/bulan**, Status: **${statusText}**, AC: ${ac ? 'Ya' : 'Tidak'}. Fasilitas: ${facText}.`;
 }
 
 function filterRoomsByCriteria(rooms, analysis) {
   return rooms.filter((room) => {
     if (analysis.wantsStatus && room.status !== analysis.wantsStatus) return false;
-    if (analysis.wantsAc !== null && Boolean(room.has_ac) !== analysis.wantsAc) return false;
+    if (analysis.wantsAc !== null && isRoomAc(room) !== analysis.wantsAc) return false;
     if (analysis.wantsHouse && room.house !== analysis.wantsHouse) return false;
     if (analysis.budgetMax !== null && Number(room.price_monthly) > analysis.budgetMax) return false;
     if (analysis.budgetMin !== null && Number(room.price_monthly) < analysis.budgetMin) return false;
@@ -417,8 +526,8 @@ function buildComparisonAnswer(analysis, rooms) {
   } else {
     // Bandingkan perwakilan tipe kamar yang berbeda (misal AC vs Non-AC atau termurah vs termahal)
     const sorted = [...rooms].sort((a, b) => a.price_monthly - b.price_monthly);
-    const nonAc = sorted.find((r) => !r.has_ac);
-    const ac = sorted.find((r) => r.has_ac);
+    const nonAc = sorted.find((r) => !isRoomAc(r));
+    const ac = sorted.find((r) => isRoomAc(r));
     if (nonAc && ac) {
       targets = [nonAc, ac];
     } else if (sorted.length >= 2) {

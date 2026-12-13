@@ -296,12 +296,15 @@ r.post('/chat', limiter(20), async (req, res) => {
     }
   }
 
-  // 1. Jika AI memblokir pertanyaan di luar konteks atau rute keluhan, prioritaskan guardrail AI
-  if (
+  // 1. Jika AI memblokir pertanyaan di luar konteks atau rute keluhan terkonfirmasi, prioritaskan guardrail
+  const isAiOoc =
+    aiResult && aiResult.intent === 'di_luar_konteks' && Number(aiResult.confidence || 0) >= 0.9;
+  const isConfirmedComplaint =
     aiResult &&
-    ((aiResult.intent === 'di_luar_konteks' && Number(aiResult.confidence || 0) >= 0.9) ||
-      aiResult.intent === 'keluhan')
-  ) {
+    aiResult.intent === 'keluhan' &&
+    (guardrailFallback.intent === 'keluhan' || !dynamicResult.handled);
+
+  if (isAiOoc || isConfirmedComplaint) {
     return res.json({
       data: {
         answer: cleanProductionReply(aiResult.reply),
