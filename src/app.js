@@ -11,6 +11,7 @@ import { errorHandler, notFound } from './middleware/error.js';
 import publicRouter from './routes/public.js';
 import authRouter from './routes/auth.js';
 import adminRouter from './routes/admin.js';
+import shareRouter from './routes/share.js';
 
 export const app = express();
 
@@ -34,6 +35,7 @@ if (!config.gcsBucketName) {
   app.use('/uploads', express.static(path.resolve(config.uploadDir), { dotfiles: 'deny', index: false }));
 }
 
+app.use('/share', shareRouter);
 app.use('/api', publicRouter);
 app.use('/api/auth', authRouter);
 app.use('/api/admin', requireAdmin, adminRouter);
