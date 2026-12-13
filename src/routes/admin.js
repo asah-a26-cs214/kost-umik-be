@@ -101,15 +101,32 @@ r.get('/summary', async (_req, res) => {
   const { rows: [summary] } = await query(`
     SELECT
       COUNT(*) FILTER (WHERE is_active)::int                             AS total_active,
-      COUNT(*) FILTER (WHERE is_active AND status = 'available')::int    AS available,
-      COUNT(*) FILTER (WHERE is_active AND status = 'occupied')::int     AS occupied,
-      COUNT(*) FILTER (WHERE is_active AND status = 'unconfirmed')::int  AS unconfirmed,
+      COUNT(*) FILTER (
+        WHERE is_active AND verification_status = 'verified' AND status = 'available'
+      )::int                                                             AS available,
+      COUNT(*) FILTER (
+        WHERE is_active AND verification_status = 'verified' AND status = 'occupied'
+      )::int                                                             AS occupied,
+      COUNT(*) FILTER (
+        WHERE is_active AND (
+          verification_status IS DISTINCT FROM 'verified'
+          OR status IS NULL
+          OR status NOT IN ('available', 'occupied')
+        )
+      )::int                                                             AS unconfirmed,
       MAX(updated_at)                                                    AS last_updated
     FROM rooms`);
 
-  const { rows: unconfirmedRooms } = await query(
-    "SELECT code, room_type FROM rooms WHERE is_active AND status = 'unconfirmed' ORDER BY code",
-  );
+  const { rows: unconfirmedRooms } = await query(`
+    SELECT code, room_type, status, verification_status
+    FROM rooms
+    WHERE is_active
+      AND (
+        verification_status IS DISTINCT FROM 'verified'
+        OR status IS NULL
+        OR status NOT IN ('available', 'occupied')
+      )
+    ORDER BY code`);
 
   res.json({ data: summary, unconfirmed_rooms: unconfirmedRooms });
 });
