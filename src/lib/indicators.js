@@ -8,6 +8,7 @@ import {
   TRAFFIC_SOURCES,
   TRAFFIC_SOURCE_LABELS,
 } from './trafficSource.js';
+import { chatIntentLabel, summarizeUnansweredTopics } from './chatAnswers.js';
 
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -351,75 +352,40 @@ export function summarizeTraffic30d(visitMetricRows, waClickRows, period) {
   };
 }
 
-const INTENT_LABELS = {
-  tanya_ketersediaan: 'Ketersediaan & harga kamar',
-  banding_kamar: 'Perbandingan kamar',
-  rekomendasi_kamar: 'Rekomendasi kamar',
-  rag: 'Info kost & aturan (KB)',
-  keluhan: 'Keluhan / bantuan pengelola',
-  di_luar_konteks: 'Di luar cakupan kost',
-  fallback: 'Fallback / dialihkan',
-};
-
-export function summarizeChat30d(chatEvents, period) {
+export function summarizeChat30d(chatEvents, period, { chatAnswers = null } = {}) {
   let answeredCount = 0;
   let fallbackCount = 0;
   const intentCounts = new Map();
-  const unansweredByIntent = new Map();
 
   for (const ev of chatEvents || []) {
     const intentKey = ev.intent && String(ev.intent).trim() ? String(ev.intent).trim() : 'lainnya';
     intentCounts.set(intentKey, (intentCounts.get(intentKey) || 0) + 1);
 
     const isFallback = Boolean(ev.is_fallback || ev.source_type === 'fallback');
-    const isPartial = ev.source_type === 'partial';
-
     if (isFallback) {
       fallbackCount += 1;
-      const bucket = unansweredByIntent.get(intentKey) || {
-        no_info: 0,
-        partial: 0,
-        handed_off: 0,
-      };
-      if (intentKey === 'keluhan' || intentKey === 'di_luar_konteks') {
-        bucket.handed_off += 1;
-      } else {
-        bucket.no_info += 1;
-      }
-      unansweredByIntent.set(intentKey, bucket);
     } else {
       answeredCount += 1;
-      if (isPartial) {
-        const bucket = unansweredByIntent.get(intentKey) || {
-          no_info: 0,
-          partial: 0,
-          handed_off: 0,
-        };
-        bucket.partial += 1;
-        unansweredByIntent.set(intentKey, bucket);
-      }
     }
   }
+
+  const hasChatAnswers = Array.isArray(chatAnswers) && chatAnswers.length > 0;
+  const unansweredSource = hasChatAnswers
+    ? 'chat_answers'
+    : Array.isArray(chatEvents) && chatEvents.length > 0
+      ? 'chat_events_legacy'
+      : 'chat_answers';
+  const unansweredRows = hasChatAnswers ? chatAnswers : chatEvents || [];
+  const unansweredTopics = summarizeUnansweredTopics(unansweredRows);
 
   const totalQuestions = answeredCount + fallbackCount;
   const byIntent = [...intentCounts.entries()]
     .map(([intent, count]) => ({
       intent,
-      label: INTENT_LABELS[intent] || intent,
+      label: chatIntentLabel(intent),
       count,
     }))
     .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.intent.localeCompare(b.intent)));
-
-  const unansweredTopics = [...unansweredByIntent.entries()]
-    .map(([intent, counts]) => ({
-      intent,
-      label: INTENT_LABELS[intent] || intent,
-      no_info: counts.no_info,
-      partial: counts.partial,
-      handed_off: counts.handed_off,
-      total: counts.no_info + counts.partial + counts.handed_off,
-    }))
-    .sort((a, b) => (b.total !== a.total ? b.total - a.total : a.intent.localeCompare(b.intent)));
 
   return {
     period,
@@ -430,5 +396,6 @@ export function summarizeChat30d(chatEvents, period) {
     fallback_rate: totalQuestions > 0 ? fallbackCount / totalQuestions : null,
     by_intent: byIntent,
     unanswered_topics: unansweredTopics,
+    unanswered_source: unansweredSource,
   };
 }

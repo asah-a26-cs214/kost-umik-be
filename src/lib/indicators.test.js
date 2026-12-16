@@ -93,4 +93,29 @@ test('summarizeTraffic30d dan summarizeChat30d menghitung agregat 30 hari', () =
   assert.equal(chat.total_questions, 2);
   assert.equal(chat.answered_rate, 0.5);
   assert.equal(chat.fallback_rate, 0.5);
+  assert.equal(chat.unanswered_source, 'chat_events_legacy');
+});
+
+test('summarizeChat30d menghubungkan unanswered_topics ke chat_answers bila tersedia', () => {
+  const period = { start: '2026-11-17', end: '2026-12-16', days: 30, label: '17 Nov–16 Des 2026 (30 hari, WIB)' };
+  const chat = summarizeChat30d(
+    [
+      { intent: 'tanya_harga', source_type: 'dynamic_db', is_fallback: false },
+      { intent: 'tanya_aturan', source_type: 'fallback', is_fallback: true },
+    ],
+    period,
+    {
+      chatAnswers: [
+        { intent: 'tanya_aturan', source_type: 'fallback', is_fallback: true, confidence: 0.41 },
+        { intent: 'keluhan', source_type: 'static_kb', is_fallback: false, confidence: 0.92 },
+      ],
+    },
+  );
+
+  assert.equal(chat.unanswered_source, 'chat_answers');
+  assert.equal(chat.unanswered_topics.length, 2);
+  assert.equal(chat.unanswered_topics[0].intent, 'keluhan');
+  assert.equal(chat.unanswered_topics[0].handed_off, 1);
+  assert.equal(chat.unanswered_topics[1].intent, 'tanya_aturan');
+  assert.equal(chat.unanswered_topics[1].no_info, 1);
 });
