@@ -29,6 +29,7 @@ import {
   validateCreateMaintenance,
   validatePatchMaintenanceStatus,
 } from '../lib/maintenance.js';
+import { summarizeRoomCompleteness } from '../lib/roomCompleteness.js';
 import { diffWibDays } from '../lib/indicators.js';
 
 // Semua route di file ini sudah dilindungi requireAdmin di app.js
@@ -429,6 +430,7 @@ r.get('/summary', async (_req, res) => {
     { rows: [waClicksRow] },
     { rows: [faqDraftRow] },
     { rows: pendingMaintenanceRows },
+    { rows: completenessRows },
   ] = await Promise.all([
     query(`
       SELECT
@@ -491,6 +493,15 @@ r.get('/summary', async (_req, res) => {
        WHERE status <> 'done'
        ORDER BY reported_day ASC, created_at ASC, id ASC`,
     ),
+    query(
+      `SELECT r.id, r.code, r.room_type, r.is_active, r.verification_status, r.data_source,
+              r.size_m2, r.updated_at,
+              (SELECT COUNT(*)::int FROM room_photos rp WHERE rp.room_id = r.id) AS photo_count,
+              (SELECT COUNT(*)::int FROM room_facilities rf WHERE rf.room_id = r.id) AS facility_count
+       FROM rooms r
+       WHERE r.is_active = true
+       ORDER BY r.code ASC`,
+    ),
   ]);
 
   const pendingMaintenance = {
@@ -505,6 +516,8 @@ r.get('/summary', async (_req, res) => {
     })),
   };
 
+  const incompleteRooms = summarizeRoomCompleteness(completenessRows, new Date());
+
   res.json({
     data: summary,
     unconfirmed_rooms: unconfirmedRooms,
@@ -517,6 +530,7 @@ r.get('/summary', async (_req, res) => {
     },
     faq_draft_count: faqDraftRow?.draft_count ?? 0,
     pending_maintenance: pendingMaintenance,
+    incomplete_rooms: incompleteRooms,
   });
 });
 
@@ -680,6 +694,46 @@ r.delete('/rooms/:id', async (req, res) => {
 
   await removeStored(storedPaths);
   res.json({ ok: true });
+});
+
+// PATCH /api/admin/rooms/:id/active  (Soft nonaktif/aktifkan kembali kamar tanpa menghapus riwayat)
+r.patch('/rooms/:id/active', async (req, res) => {
+  const id = parseId(req.params.id);
+  const { is_active: nextActive } = z.object({ is_active: z.boolean() }).parse(req.body);
+
+  await withTx(async (client) => {
+    const { rows } = await client.query(
+      'SELECT code, is_active, status FROM rooms WHERE id = $1 FOR UPDATE',
+      [id],
+    );
+    if (!rows.length) throw new HttpError(404, 'Kamar tidak ditemukan');
+    const prev = rows[0];
+    if (Boolean(prev.is_active) === nextActive) return;
+
+    if (nextActive) {
+      await client.query(
+        `UPDATE rooms
+         SET is_active = true, status = 'unconfirmed', available_from = NULL, updated_at = now()
+         WHERE id = $1`,
+        [id],
+      );
+    } else {
+      await client.query(
+        'UPDATE rooms SET is_active = false, updated_at = now() WHERE id = $1',
+        [id],
+      );
+    }
+
+    await recordStatusEvent(client, {
+      roomId: id,
+      roomCode: prev.code,
+      kind: 'active',
+      fromValue: prev.is_active ? 'active' : 'inactive',
+      toValue: nextActive ? 'active' : 'inactive',
+    });
+  });
+
+  res.json({ data: await fetchRoom(id) });
 });
 
 // PATCH /api/admin/rooms/:id/status  (FR-14, ubah status cepat + opsional available_from)
