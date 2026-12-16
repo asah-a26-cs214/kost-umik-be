@@ -25,6 +25,11 @@ import {
   computePromotionChannelComparison,
   evaluatePromotionChannelWindow,
 } from '../lib/promotionChannels.js';
+import {
+  validateCreateMaintenance,
+  validatePatchMaintenanceStatus,
+} from '../lib/maintenance.js';
+import { diffWibDays } from '../lib/indicators.js';
 
 // Semua route di file ini sudah dilindungi requireAdmin di app.js
 
@@ -137,6 +142,7 @@ r.get('/owner-summary', async (req, res) => {
     { rows: visitMetricRows },
     { rows: waClickRows },
     { rows: chatEvents },
+    { rows: maintenanceLogs },
     property,
   ] = await Promise.all([
     query(`
@@ -175,6 +181,12 @@ r.get('/owner-summary', async (req, res) => {
        WHERE day_wib >= $1::date AND day_wib <= $2::date`,
       [month.start, month.end],
     ),
+    query(
+      `SELECT id, location, category, to_char(reported_day, 'YYYY-MM-DD') AS reported_day,
+              status, to_char(done_day, 'YYYY-MM-DD') AS done_day
+       FROM maintenance_logs
+       ORDER BY reported_day DESC, id DESC`,
+    ),
     getProperty(),
   ]);
 
@@ -185,6 +197,7 @@ r.get('/owner-summary', async (req, res) => {
       visitMetricRows,
       waClickRows,
       chatEvents,
+      maintenanceLogs,
       officialDataFrom: property?.official_data_from ?? null,
     },
     month,
@@ -309,26 +322,32 @@ r.get('/indicators', async (req, res) => {
 // GET /api/admin/indicators/occupancy-cycles  (Siklus hunian 1 tahun berjalan sampai akhir kemarin WIB)
 r.get('/indicators/occupancy-cycles', async (_req, res) => {
   const now = new Date();
-  const [{ rows: rooms }, { rows: statusEvents }, property] = await Promise.all([
-    query(`
-      SELECT id, code, room_type, house, has_ac, status,
-             is_active, verification_status, data_source, updated_at
-      FROM rooms
-      ORDER BY code ASC
-    `),
-    query(`
-      SELECT id, room_id, room_code, kind, from_value, to_value, is_demo, created_at
-      FROM room_status_events
-      ORDER BY created_at ASC, id ASC
-    `),
-    getProperty(),
-  ]);
+  const [{ rows: rooms }, { rows: statusEvents }, { rows: maintenanceLogs }, property] =
+    await Promise.all([
+      query(`
+        SELECT id, code, room_type, house, has_ac, status,
+               is_active, verification_status, data_source, updated_at
+        FROM rooms
+        ORDER BY code ASC
+      `),
+      query(`
+        SELECT id, room_id, room_code, kind, from_value, to_value, is_demo, created_at
+        FROM room_status_events
+        ORDER BY created_at ASC, id ASC
+      `),
+      query(`
+        SELECT id, location, category, to_char(reported_day, 'YYYY-MM-DD') AS reported_day, status
+        FROM maintenance_logs
+        ORDER BY reported_day ASC, id ASC
+      `),
+      getProperty(),
+    ]);
 
   const data = computeOccupancyCycles({
     rooms,
     statusEvents,
-    maintenanceLogs: [],
-    maintenanceConnected: false,
+    maintenanceLogs,
+    maintenanceConnected: true,
     officialDataFrom: property?.official_data_from ?? null,
     now,
   });
@@ -409,6 +428,7 @@ r.get('/summary', async (_req, res) => {
     { rows: overdueRooms },
     { rows: [waClicksRow] },
     { rows: [faqDraftRow] },
+    { rows: pendingMaintenanceRows },
   ] = await Promise.all([
     query(`
       SELECT
@@ -465,7 +485,25 @@ r.get('/summary', async (_req, res) => {
        FROM faq_entries
        WHERE active = true AND status = 'draft'`,
     ),
+    query(
+      `SELECT id, location, category, status, to_char(reported_day, 'YYYY-MM-DD') AS reported_day
+       FROM maintenance_logs
+       WHERE status <> 'done'
+       ORDER BY reported_day ASC, created_at ASC, id ASC`,
+    ),
   ]);
+
+  const pendingMaintenance = {
+    total: pendingMaintenanceRows.length,
+    oldest: pendingMaintenanceRows.slice(0, 3).map((row) => ({
+      id: row.id,
+      location: row.location,
+      category: row.category,
+      status: row.status,
+      reported_day: row.reported_day,
+      open_days: Math.max(0, diffWibDays(row.reported_day, todayWib)),
+    })),
+  };
 
   res.json({
     data: summary,
@@ -478,6 +516,7 @@ r.get('/summary', async (_req, res) => {
       period_end: win30.end,
     },
     faq_draft_count: faqDraftRow?.draft_count ?? 0,
+    pending_maintenance: pendingMaintenance,
   });
 });
 
@@ -969,6 +1008,104 @@ r.patch('/faqs/:id/status', async (req, res) => {
     params,
   );
   if (!rows.length) throw new HttpError(404, 'Entri FAQ tidak ditemukan');
+  res.json({ data: rows[0] });
+});
+
+// GET /api/admin/maintenance?status=&lokasi=  (Catatan perawatan kamar & area bersama, maks 500)
+r.get('/maintenance', async (req, res) => {
+  const statusFilter = typeof req.query?.status === 'string' ? req.query.status.trim() : '';
+  const lokasiFilter = typeof req.query?.lokasi === 'string' ? req.query.lokasi.trim() : '';
+
+  const where = [];
+  const params = [];
+
+  if (statusFilter === 'belum-selesai') {
+    where.push("status IN ('reported', 'in_progress')");
+  } else if (['reported', 'in_progress', 'done'].includes(statusFilter)) {
+    params.push(statusFilter);
+    where.push(`status = $${params.length}`);
+  }
+
+  if (lokasiFilter) {
+    params.push(lokasiFilter);
+    where.push(`location = $${params.length}`);
+  }
+
+  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+  const { rows } = await query(
+    `SELECT id, location, category, note,
+            to_char(reported_day, 'YYYY-MM-DD') AS reported_day,
+            status,
+            to_char(done_day, 'YYYY-MM-DD') AS done_day,
+            created_at, updated_at
+     FROM maintenance_logs
+     ${whereSql}
+     ORDER BY reported_day DESC, created_at DESC, id DESC
+     LIMIT 500`,
+    params,
+  );
+
+  res.set('Cache-Control', 'no-store');
+  res.json({ data: rows });
+});
+
+// POST /api/admin/maintenance  (Tambah laporan perawatan — nol PII, tanpa delete)
+r.post('/maintenance', async (req, res) => {
+  const { rows: roomRows } = await query('SELECT code FROM rooms WHERE is_active = true');
+  const validRoomCodes = new Set(roomRows.map((row) => row.code));
+  const check = validateCreateMaintenance(req.body || {}, { validRoomCodes, todayWib: wibToday() });
+  if (!check.ok) {
+    throw new HttpError(422, check.message);
+  }
+
+  const { location, category, note, reported_day } = check.value;
+  const { rows } = await query(
+    `INSERT INTO maintenance_logs (location, category, note, reported_day, status, done_day)
+     VALUES ($1, $2, $3, $4::date, 'reported', NULL)
+     RETURNING id, location, category, note,
+               to_char(reported_day, 'YYYY-MM-DD') AS reported_day,
+               status,
+               to_char(done_day, 'YYYY-MM-DD') AS done_day,
+               created_at, updated_at`,
+    [location, category, note, reported_day],
+  );
+
+  res.status(201).json({ data: rows[0] });
+});
+
+// PATCH /api/admin/maintenance/:id/status  (Ubah status laporan perawatan)
+r.patch('/maintenance/:id/status', async (req, res) => {
+  const id = parseId(req.params.id);
+  const { rows: existingRows } = await query(
+    `SELECT id, to_char(reported_day, 'YYYY-MM-DD') AS reported_day, status
+     FROM maintenance_logs
+     WHERE id = $1`,
+    [id],
+  );
+  if (!existingRows.length) {
+    throw new HttpError(404, 'Catatan perawatan tidak ditemukan');
+  }
+
+  const check = validatePatchMaintenanceStatus(req.body || {}, existingRows[0], {
+    todayWib: wibToday(),
+  });
+  if (!check.ok) {
+    throw new HttpError(422, check.message);
+  }
+
+  const { status, done_day } = check.value;
+  const { rows } = await query(
+    `UPDATE maintenance_logs
+     SET status = $1, done_day = $2::date, updated_at = now()
+     WHERE id = $3
+     RETURNING id, location, category, note,
+               to_char(reported_day, 'YYYY-MM-DD') AS reported_day,
+               status,
+               to_char(done_day, 'YYYY-MM-DD') AS done_day,
+               created_at, updated_at`,
+    [status, done_day, id],
+  );
+
   res.json({ data: rows[0] });
 });
 
