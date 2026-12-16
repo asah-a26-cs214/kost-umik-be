@@ -20,14 +20,21 @@ import {
   isAiUnableOrTroubleReply,
   resolveAiRouteMeta,
 } from '../lib/chatHelpers.js';
+import { wibWindow30Days } from '../lib/wibDate.js';
+import {
+  MOST_ASKED_COUNT_LABEL,
+  MOST_ASKED_EMPTY_MESSAGE,
+  MOST_ASKED_METRIC,
+  MOST_ASKED_SOURCE_LABEL,
+  MOST_ASKED_TIE_RULE,
+  rankMostAskedRows,
+} from '../lib/mostAsked.js';
+import { sortFaqEntries, toPublicFaq } from '../lib/faq.js';
 
 const r = Router();
 
 // Kamar yang boleh tampil ke publik: aktif dan sudah diverifikasi pengelola
 const PUBLIC_WHERE = "r.is_active = true AND r.verification_status = 'verified'";
-
-// KONFIRMASI PIC: definisi "kamar paling diminati" belum disepakati
-const BEST_SELLER_METRIC = 'best_seller';
 
 const FAQ_FALLBACK =
   'Maaf, asisten sedang tidak tersedia. Silakan hubungi pengelola lewat WhatsApp untuk informasi kamar.';
@@ -70,65 +77,88 @@ r.get('/rooms', async (req, res) => {
   res.json({ data: rows.map((row) => mapRoom(row)) });
 });
 
-// GET /api/rooms/popular  (FR-07: hanya dari data acuan yang disetujui)
+// GET /api/rooms/popular  ("Paling banyak ditanyakan": klik tombol WhatsApp 30 hari WIB, non-demo)
 r.get('/rooms/popular', async (_req, res) => {
-  const { rows: refs } = await query(
-    `SELECT r.id, p.metric, p.period, p.value::float AS value, p.source
-     FROM popularity_reference p
-     JOIN rooms r ON r.id = p.room_id
-     WHERE p.metric = $1 AND ${PUBLIC_WHERE}
-     ORDER BY p.value DESC, r.code ASC
-     LIMIT 5`,
-    [BEST_SELLER_METRIC],
+  const win = wibWindow30Days();
+  const { rows: clickRows } = await query(
+    `SELECT r.id, r.code, COUNT(e.id)::int AS clicks
+     FROM room_events e
+     JOIN rooms r ON r.id = e.room_id
+     WHERE e.event_type = 'wa_click'
+       AND e.is_demo = false
+       AND e.created_at >= $1
+       AND e.created_at < $2
+       AND ${PUBLIC_WHERE}
+     GROUP BY r.id, r.code
+     ORDER BY clicks DESC, r.code ASC`,
+    [win.startUtcIso, win.endUtcExclusiveIso],
   );
 
-  if (!refs.length) {
+  const ranked = rankMostAskedRows(clickRows, 3);
+  const meta = {
+    metric: MOST_ASKED_METRIC,
+    source_label: MOST_ASKED_SOURCE_LABEL,
+    count_label: MOST_ASKED_COUNT_LABEL,
+    empty_message: MOST_ASKED_EMPTY_MESSAGE,
+    period: win.label,
+    period_start: win.start,
+    period_end: win.end,
+    period_days: win.days,
+    source: MOST_ASKED_SOURCE_LABEL,
+    tie_rule: MOST_ASKED_TIE_RULE,
+  };
+
+  res.set('Cache-Control', 'no-store');
+
+  if (!ranked.length) {
     return res.json({
       data: [],
-      meta: null,
-      message: 'Data acuan belum tersedia; kamar paling diminati belum bisa divalidasi.',
+      state: 'empty',
+      meta,
+      message: MOST_ASKED_EMPTY_MESSAGE,
     });
   }
 
-  const ids = refs.map((x) => x.id);
+  const ids = ranked.map((x) => x.id);
   const { rows } = await query(`${ROOM_SELECT} WHERE r.id = ANY($1::int[]) AND ${PUBLIC_WHERE}`, [ids]);
   const byId = new Map(rows.map((row) => [row.id, row]));
 
-  let lastValue = null;
-  let lastRank = 0;
   const data = [];
-  for (const ref of refs) {
-    const row = byId.get(ref.id);
+  for (const item of ranked) {
+    const row = byId.get(item.id);
     if (!row) continue;
-
-    const position = data.length + 1;
-    const rank = lastValue !== null && ref.value === lastValue ? lastRank : position;
-    lastValue = ref.value;
-    lastRank = rank;
 
     const room = mapRoom(row);
     room.popularity = {
-      rank,
-      metric: ref.metric,
-      period: ref.period,
-      value: ref.value,
-      source: ref.source,
+      rank: item.rank,
+      clicks: item.clicks,
+      metric: MOST_ASKED_METRIC,
+      period: win.label,
+      value: item.clicks,
+      source: MOST_ASKED_SOURCE_LABEL,
     };
     data.push(room);
   }
 
-  const firstRef = refs[0];
-  res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
   res.json({
     data,
-    meta: {
-      metric: firstRef.metric,
-      period: firstRef.period,
-      source: firstRef.source,
-      tie_rule: 'Nilai seri diberi peringkat sama dan diurutkan berdasarkan kode kamar.',
-    },
-    message: null,
+    state: data.length ? 'ready' : 'empty',
+    meta,
+    message: data.length ? null : MOST_ASKED_EMPTY_MESSAGE,
   });
+});
+
+// GET /api/faqs  (entri FAQ publik: hanya verified & active, urutan topik baku)
+r.get('/faqs', async (_req, res) => {
+  const { rows } = await query(
+    `SELECT id, topic, question, answer, updated_at
+     FROM faq_entries
+     WHERE status = 'verified' AND active = true
+     ORDER BY id ASC`,
+  );
+  const sorted = sortFaqEntries(rows).map(toPublicFaq);
+  res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+  res.json({ data: sorted });
 });
 
 // GET /api/rooms/:code  (detail + tautan WhatsApp)

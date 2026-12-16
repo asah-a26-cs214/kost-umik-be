@@ -5,6 +5,13 @@ import { ROOM_SELECT, mapRoom, fileUrl } from '../rooms.js';
 import { HttpError } from '../errors.js';
 import { getProperty } from '../property.js';
 import { upload, checkImageSignature, storeUploadedFiles, removeStored } from '../lib/upload.js';
+import { validateAvailableFrom, wibToday, wibWindow30Days } from '../lib/wibDate.js';
+import {
+  createFaqSchema,
+  faqStatusPatchSchema,
+  sortFaqEntries,
+  updateFaqSchema,
+} from '../lib/faq.js';
 
 // Semua route di file ini sudah dilindungi requireAdmin di app.js
 
@@ -41,6 +48,7 @@ const roomFields = z.object({
     .optional(),
   description: z.string().trim().max(2000).nullable().optional(),
   status: statusEnum.optional(),
+  available_from: z.string().trim().max(20).nullable().optional(),
   verification_status: z.enum(['draft', 'verified']).optional(),
   facility_ids: z.array(z.number().int().positive()).max(50).optional(),
 });
@@ -65,6 +73,7 @@ const UPDATABLE_COLUMNS = [
   'size_m2',
   'description',
   'status',
+  'available_from',
   'verification_status',
 ];
 
@@ -96,39 +105,87 @@ async function fetchRoom(id) {
   return mapRoom(rows[0], { admin: true });
 }
 
-// GET /api/admin/summary  (dashboard ringkasan, FR-15)
+// GET /api/admin/summary  (dashboard ringkasan, FR-15 + klik WA 30 hari + pengingat tanggal lewat)
 r.get('/summary', async (_req, res) => {
-  const { rows: [summary] } = await query(`
-    SELECT
-      COUNT(*) FILTER (WHERE is_active)::int                             AS total_active,
-      COUNT(*) FILTER (
-        WHERE is_active AND verification_status = 'verified' AND status = 'available'
-      )::int                                                             AS available,
-      COUNT(*) FILTER (
-        WHERE is_active AND verification_status = 'verified' AND status = 'occupied'
-      )::int                                                             AS occupied,
-      COUNT(*) FILTER (
-        WHERE is_active AND (
+  const todayWib = wibToday();
+  const win30 = wibWindow30Days();
+
+  const [
+    { rows: [summary] },
+    { rows: unconfirmedRooms },
+    { rows: overdueRooms },
+    { rows: [waClicksRow] },
+    { rows: [faqDraftRow] },
+  ] = await Promise.all([
+    query(`
+      SELECT
+        COUNT(*) FILTER (WHERE is_active)::int                             AS total_active,
+        COUNT(*) FILTER (
+          WHERE is_active AND verification_status = 'verified' AND status = 'available'
+        )::int                                                             AS available,
+        COUNT(*) FILTER (
+          WHERE is_active AND verification_status = 'verified' AND status = 'occupied'
+        )::int                                                             AS occupied,
+        COUNT(*) FILTER (
+          WHERE is_active AND (
+            verification_status IS DISTINCT FROM 'verified'
+            OR status IS NULL
+            OR status NOT IN ('available', 'occupied')
+          )
+        )::int                                                             AS unconfirmed,
+        MAX(updated_at)                                                    AS last_updated
+      FROM rooms`),
+    query(`
+      SELECT code, room_type, status, verification_status
+      FROM rooms
+      WHERE is_active
+        AND (
           verification_status IS DISTINCT FROM 'verified'
           OR status IS NULL
           OR status NOT IN ('available', 'occupied')
         )
-      )::int                                                             AS unconfirmed,
-      MAX(updated_at)                                                    AS last_updated
-    FROM rooms`);
+      ORDER BY code`),
+    query(
+      `SELECT id, code, room_type, to_char(available_from, 'YYYY-MM-DD') AS available_from
+       FROM rooms
+       WHERE is_active = true
+         AND status = 'occupied'
+         AND available_from IS NOT NULL
+         AND available_from < $1::date
+       ORDER BY available_from ASC, code ASC`,
+      [todayWib],
+    ),
+    query(
+      `SELECT COUNT(e.id)::int AS total
+       FROM room_events e
+       JOIN rooms r ON r.id = e.room_id
+       WHERE e.event_type = 'wa_click'
+         AND e.is_demo = false
+         AND e.created_at >= $1
+         AND e.created_at < $2
+         AND r.is_active = true
+         AND r.verification_status = 'verified'`,
+      [win30.startUtcIso, win30.endUtcExclusiveIso],
+    ),
+    query(
+      `SELECT COUNT(*)::int AS draft_count
+       FROM faq_entries
+       WHERE active = true AND status = 'draft'`,
+    ),
+  ]);
 
-  const { rows: unconfirmedRooms } = await query(`
-    SELECT code, room_type, status, verification_status
-    FROM rooms
-    WHERE is_active
-      AND (
-        verification_status IS DISTINCT FROM 'verified'
-        OR status IS NULL
-        OR status NOT IN ('available', 'occupied')
-      )
-    ORDER BY code`);
-
-  res.json({ data: summary, unconfirmed_rooms: unconfirmedRooms });
+  res.json({
+    data: summary,
+    unconfirmed_rooms: unconfirmedRooms,
+    overdue_available_rooms: overdueRooms,
+    wa_clicks_30d: {
+      total: waClicksRow?.total ?? 0,
+      period: win30.label,
+      period_start: win30.start,
+      period_end: win30.end,
+    },
+    faq_draft_count: faqDraftRow?.draft_count ?? 0,
+  });
 });
 
 // GET /api/admin/facilities
@@ -146,6 +203,9 @@ r.get('/rooms', async (_req, res) => {
 // POST /api/admin/rooms
 r.post('/rooms', async (req, res) => {
   const body = createRoomSchema.parse(req.body);
+  const nextStatus = body.status ?? 'unconfirmed';
+  const availCheck = validateAvailableFrom(body.available_from ?? null, nextStatus);
+  if (!availCheck.ok) throw new HttpError(422, availCheck.message);
 
   let roomId;
   try {
@@ -153,8 +213,8 @@ r.post('/rooms', async (req, res) => {
       const { rows } = await client.query(
         `INSERT INTO rooms
            (code, room_type, house, price_monthly, has_ac, size_m2, description,
-            status, verification_status, data_source, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'admin', now())
+            status, available_from, verification_status, data_source, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'admin', now())
          RETURNING id`,
         [
           body.code,
@@ -164,7 +224,8 @@ r.post('/rooms', async (req, res) => {
           body.has_ac ?? false,
           body.size_m2 ?? null,
           body.description ?? null,
-          body.status ?? 'unconfirmed',
+          nextStatus,
+          availCheck.value,
           body.verification_status ?? 'draft',
         ],
       );
@@ -184,19 +245,35 @@ r.put('/rooms/:id', async (req, res) => {
   const id = parseId(req.params.id);
   const body = updateRoomSchema.parse(req.body);
 
-  const sets = [];
-  const params = [];
-  for (const col of UPDATABLE_COLUMNS) {
-    if (body[col] !== undefined) {
-      params.push(body[col]);
-      sets.push(`${col} = $${params.length}`);
-    }
-  }
-
   try {
     await withTx(async (client) => {
-      const { rowCount } = await client.query('SELECT 1 FROM rooms WHERE id = $1 FOR UPDATE', [id]);
-      if (!rowCount) throw new HttpError(404, 'Kamar tidak ditemukan');
+      const { rows: existingRows } = await client.query(
+        `SELECT status, to_char(available_from, 'YYYY-MM-DD') AS available_from
+         FROM rooms WHERE id = $1 FOR UPDATE`,
+        [id],
+      );
+      if (!existingRows.length) throw new HttpError(404, 'Kamar tidak ditemukan');
+
+      const nextStatus = body.status ?? existingRows[0].status;
+      const effectiveBody = { ...body };
+
+      if (body.available_from !== undefined) {
+        const availCheck = validateAvailableFrom(body.available_from, nextStatus);
+        if (!availCheck.ok) throw new HttpError(422, availCheck.message);
+        effectiveBody.available_from = availCheck.value;
+      } else if (body.status !== undefined && nextStatus !== 'occupied') {
+        // Status selain occupied selalu mengosongkan available_from
+        effectiveBody.available_from = null;
+      }
+
+      const sets = [];
+      const params = [];
+      for (const col of UPDATABLE_COLUMNS) {
+        if (effectiveBody[col] !== undefined) {
+          params.push(effectiveBody[col]);
+          sets.push(`${col} = $${params.length}`);
+        }
+      }
 
       if (sets.length) {
         params.push(id);
@@ -232,12 +309,25 @@ r.delete('/rooms/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
-// PATCH /api/admin/rooms/:id/status  (FR-14, ubah status cepat)
+// PATCH /api/admin/rooms/:id/status  (FR-14, ubah status cepat + opsional available_from)
 r.patch('/rooms/:id/status', async (req, res) => {
   const id = parseId(req.params.id);
-  const { status } = z.object({ status: statusEnum }).parse(req.body);
+  const body = z
+    .object({
+      status: statusEnum,
+      available_from: z.string().trim().max(20).nullable().optional(),
+    })
+    .parse(req.body);
 
-  const { rowCount } = await query('UPDATE rooms SET status = $1, updated_at = now() WHERE id = $2', [status, id]);
+  const availCheck = validateAvailableFrom(body.available_from ?? null, body.status);
+  if (!availCheck.ok) throw new HttpError(422, availCheck.message);
+
+  const nextAvailableFrom = body.status === 'occupied' ? availCheck.value : null;
+
+  const { rowCount } = await query(
+    'UPDATE rooms SET status = $1, available_from = $2, updated_at = now() WHERE id = $3',
+    [body.status, nextAvailableFrom, id],
+  );
   if (!rowCount) throw new HttpError(404, 'Kamar tidak ditemukan');
 
   res.json({ data: await fetchRoom(id) });
@@ -379,6 +469,9 @@ const propertyBody = z.object({
     .nullable()
     .optional(),
   wa_message_template: z.string().max(500).nullable().optional(),
+  gender: z.enum(['putra', 'putri', 'campur']).nullable().optional(),
+  electricity_included: z.enum(['termasuk', 'tidak', 'tidak_diketahui']).nullable().optional(),
+  shared_facilities: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
 });
 
 // PUT /api/admin/property
@@ -387,8 +480,9 @@ r.put('/property', async (req, res) => {
 
   await query(
     `INSERT INTO property_settings
-       (id, name, address, maps_url, latitude, longitude, whatsapp_number, wa_message_template, updated_at)
-     VALUES (1, $1, $2, $3, $4, $5, $6, $7, now())
+       (id, name, address, maps_url, latitude, longitude, whatsapp_number, wa_message_template,
+        gender, electricity_included, shared_facilities, updated_at)
+     VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
      ON CONFLICT (id) DO UPDATE SET
        name = EXCLUDED.name,
        address = EXCLUDED.address,
@@ -397,6 +491,12 @@ r.put('/property', async (req, res) => {
        longitude = EXCLUDED.longitude,
        whatsapp_number = EXCLUDED.whatsapp_number,
        wa_message_template = EXCLUDED.wa_message_template,
+       gender = COALESCE(EXCLUDED.gender, property_settings.gender),
+       electricity_included = COALESCE(EXCLUDED.electricity_included, property_settings.electricity_included),
+       shared_facilities = CASE
+         WHEN $11::boolean THEN EXCLUDED.shared_facilities
+         ELSE property_settings.shared_facilities
+       END,
        updated_at = now()`,
     [
       b.name,
@@ -406,10 +506,98 @@ r.put('/property', async (req, res) => {
       b.longitude ?? null,
       b.whatsapp_number ?? null,
       b.wa_message_template ?? null,
+      b.gender ?? null,
+      b.electricity_included ?? null,
+      b.shared_facilities ?? [],
+      b.shared_facilities !== undefined,
     ],
   );
 
   res.json({ data: await getProperty() });
+});
+
+// --- Manajemen FAQ Biaya & Aturan (/api/admin/faqs) ---
+
+// GET /api/admin/faqs  (semua entri termasuk draft dan nonaktif)
+r.get('/faqs', async (_req, res) => {
+  const { rows } = await query(
+    `SELECT id, topic, question, answer, status, active, source_note, updated_at
+     FROM faq_entries
+     ORDER BY id ASC`,
+  );
+  res.json({ data: sortFaqEntries(rows) });
+});
+
+// POST /api/admin/faqs  (entri baru selalu default draft & active)
+r.post('/faqs', async (req, res) => {
+  const b = createFaqSchema.parse(req.body);
+  const { rows } = await query(
+    `INSERT INTO faq_entries (topic, question, answer, status, active, source_note, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, now())
+     RETURNING id, topic, question, answer, status, active, source_note, updated_at`,
+    [
+      b.topic,
+      b.question,
+      b.answer,
+      b.status ?? 'draft',
+      b.active ?? true,
+      b.source_note ?? null,
+    ],
+  );
+  res.status(201).json({ data: rows[0] });
+});
+
+// PUT /api/admin/faqs/:id
+r.put('/faqs/:id', async (req, res) => {
+  const id = parseId(req.params.id);
+  const b = updateFaqSchema.parse(req.body);
+
+  const allowedCols = ['topic', 'question', 'answer', 'status', 'active', 'source_note'];
+  const sets = [];
+  const params = [];
+  for (const col of allowedCols) {
+    if (b[col] !== undefined) {
+      params.push(b[col]);
+      sets.push(`${col} = $${params.length}`);
+    }
+  }
+  params.push(id);
+
+  const { rows } = await query(
+    `UPDATE faq_entries SET ${sets.join(', ')}, updated_at = now()
+     WHERE id = $${params.length}
+     RETURNING id, topic, question, answer, status, active, source_note, updated_at`,
+    params,
+  );
+  if (!rows.length) throw new HttpError(404, 'Entri FAQ tidak ditemukan');
+  res.json({ data: rows[0] });
+});
+
+// PATCH /api/admin/faqs/:id/status  (verifikasi / nonaktifkan tanpa menghapus baris)
+r.patch('/faqs/:id/status', async (req, res) => {
+  const id = parseId(req.params.id);
+  const b = faqStatusPatchSchema.parse(req.body);
+
+  const sets = [];
+  const params = [];
+  if (b.status !== undefined) {
+    params.push(b.status);
+    sets.push(`status = $${params.length}`);
+  }
+  if (b.active !== undefined) {
+    params.push(b.active);
+    sets.push(`active = $${params.length}`);
+  }
+  params.push(id);
+
+  const { rows } = await query(
+    `UPDATE faq_entries SET ${sets.join(', ')}, updated_at = now()
+     WHERE id = $${params.length}
+     RETURNING id, topic, question, answer, status, active, source_note, updated_at`,
+    params,
+  );
+  if (!rows.length) throw new HttpError(404, 'Entri FAQ tidak ditemukan');
+  res.json({ data: rows[0] });
 });
 
 export default r;
