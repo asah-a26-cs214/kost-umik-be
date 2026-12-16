@@ -31,6 +31,11 @@ import {
 } from '../lib/maintenance.js';
 import { summarizeRoomCompleteness } from '../lib/roomCompleteness.js';
 import { diffWibDays } from '../lib/indicators.js';
+import {
+  CHAT_ANSWER_RETENTION_DAYS,
+  RECENT_CHAT_ANSWERS_LIMIT,
+  formatChatAnswerRow,
+} from '../lib/chatAnswers.js';
 
 // Semua route di file ini sudah dilindungi requireAdmin di app.js
 
@@ -226,6 +231,7 @@ r.get('/indicators', async (req, res) => {
     { rows: visitMetricRows },
     { rows: waClickRows },
     { rows: chatEvents },
+    { rows: chatAnswers },
     property,
   ] = await Promise.all([
     query(`
@@ -264,6 +270,14 @@ r.get('/indicators', async (req, res) => {
        FROM chat_events
        WHERE day_wib >= $1::date AND day_wib <= $2::date`,
       [win30.start, win30.end],
+    ),
+    query(
+      `SELECT to_char(day_wib, 'YYYY-MM-DD') AS day_wib, intent, source_type, is_fallback, confidence
+       FROM chat_answers
+       WHERE day_wib >= $1::date
+         AND day_wib <= $2::date
+         AND created_at >= now() - ($3::int * INTERVAL '1 day')`,
+      [win30.start, win30.end, CHAT_ANSWER_RETENTION_DAYS],
     ),
     getProperty(),
   ]);
@@ -314,8 +328,44 @@ r.get('/indicators', async (req, res) => {
       filter,
       occupancy: computeOccupancyIndicators(rooms, statusEvents, filter, now),
       traffic: summarizeTraffic30d(visitMetricRows, waClickRows, periodMeta),
-      chat: summarizeChat30d(chatEvents, periodMeta),
+      chat: summarizeChat30d(chatEvents, periodMeta, { chatAnswers }),
       promotion_channels: promotionChannels,
+    },
+  });
+});
+
+// GET /api/admin/chat-answers  (50 riwayat jawaban chatbot tersamar terbaru, retensi 90 hari)
+r.get('/chat-answers', async (_req, res) => {
+  try {
+    await query(
+      `DELETE FROM chat_answers WHERE created_at < now() - ($1::int * INTERVAL '1 day')`,
+      [CHAT_ANSWER_RETENTION_DAYS],
+    );
+  } catch {
+    console.warn('[chat-answers] gagal membersihkan baris kedaluwarsa.');
+  }
+
+  const { rows } = await query(
+    `SELECT id, answer_text, intent, source_type, is_fallback, confidence,
+            to_char(day_wib, 'YYYY-MM-DD') AS day_wib, created_at
+     FROM chat_answers
+     WHERE created_at >= now() - ($1::int * INTERVAL '1 day')
+     ORDER BY created_at DESC, id DESC
+     LIMIT $2`,
+    [CHAT_ANSWER_RETENTION_DAYS, RECENT_CHAT_ANSWERS_LIMIT],
+  );
+
+  const answers = rows.map(formatChatAnswerRow).filter(Boolean);
+  const fallbackCount = answers.filter((item) => item.is_fallback).length;
+
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    data: answers,
+    meta: {
+      limit: RECENT_CHAT_ANSWERS_LIMIT,
+      retention_days: CHAT_ANSWER_RETENTION_DAYS,
+      total_returned: answers.length,
+      fallback_count: fallbackCount,
     },
   });
 });

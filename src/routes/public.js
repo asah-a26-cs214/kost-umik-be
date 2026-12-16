@@ -37,6 +37,10 @@ import {
   rankMostAskedRows,
 } from '../lib/mostAsked.js';
 import { sortFaqEntries, toPublicFaq } from '../lib/faq.js';
+import {
+  CHAT_ANSWER_RETENTION_DAYS,
+  buildChatAnswerRecord,
+} from '../lib/chatAnswers.js';
 
 const r = Router();
 
@@ -257,6 +261,41 @@ async function recordChatMetadata({ intent, sourceType, isFallback, matchedRooms
   }
 }
 
+async function recordChatAnswerSafe({ answer, intent, sourceType, isFallback, confidence, address }) {
+  try {
+    const record = buildChatAnswerRecord({
+      answer,
+      intent,
+      sourceType,
+      isFallback,
+      confidence,
+      address,
+    });
+    if (!record) return;
+
+    await query(
+      `INSERT INTO chat_answers (answer_text, intent, source_type, is_fallback, confidence, day_wib)
+       VALUES ($1, $2, $3, $4, $5, $6::date)`,
+      [
+        record.answer_text,
+        record.intent,
+        record.source_type,
+        record.is_fallback,
+        record.confidence,
+        record.day_wib,
+      ],
+    );
+
+    await query(
+      `DELETE FROM chat_answers WHERE created_at < now() - ($1::int * INTERVAL '1 day')`,
+      [CHAT_ANSWER_RETENTION_DAYS],
+    );
+  } catch {
+    // R4.6: jangan pernah menggagalkan chat dan jangan pernah mencetak teks jawaban/pertanyaan di log.
+    console.warn('[chat] gagal mencatat riwayat jawaban.');
+  }
+}
+
 const predictPriceBody = z.object({
   province: z.string().max(80).nullable().optional(),
   city: z.string().max(80).nullable().optional(),
@@ -392,6 +431,14 @@ r.post('/chat', limiter(20), async (req, res) => {
       sourceType: data.source_type,
       isFallback: data.fallback,
       matchedRoomsCount: Array.isArray(data.matched_rooms) ? data.matched_rooms.length : 0,
+    });
+    recordChatAnswerSafe({
+      answer: data.answer,
+      intent: data.intent,
+      sourceType: data.source_type,
+      isFallback: data.fallback,
+      confidence: data.confidence,
+      address: property?.address ?? null,
     });
     return res.json({ data });
   };

@@ -178,7 +178,7 @@ Project ini berada di tengah arsitektur **3-repo terpisah** Tim A26-CS214:
 | Keamanan & Auth  | `jsonwebtoken`, `bcryptjs`, `cookie-parser`, `helmet`, `cors`, `express-rate-limit` | `^9.0.2`, `^2.4.3`, `^1.4.7`, `^8.0.0`, `^2.8.5`, `^7.4.0` | JWT cookie, hash password, header keamanan, CORS, rate limiting   |
 | Upload & Gambar  | `multer`, `sharp`, `@google-cloud/storage`                                          | `^2.0.0`, `^0.35.6`, `^9.0.0`                              | Upload multipart, kompresi WebP/thumbnail, penyimpanan GCS/lokal  |
 | Konfigurasi      | `dotenv`                                                                            | `^16.4.5`                                                  | Memuat `.env` saat startup                                        |
-| Testing & CI/CD  | `node:test`, GitHub Actions                                                         | Built-in Node, `.github/workflows/*.yml`                   | 55 unit test (`npm test` / `node --test`), cek sintaks, CD Cloud Run |
+| Testing & CI/CD  | `node:test`, GitHub Actions                                                         | Built-in Node, `.github/workflows/*.yml`                   | 65 unit test (`npm test` / `node --test`), cek sintaks, CD Cloud Run |
 
 ---
 
@@ -215,7 +215,7 @@ flowchart LR
 | [.env.example](.env.example)                       | File      | Template variabel environment lokal & Google Cloud                                                                                       |
 | [.github/workflows/](.github/workflows/)           | Direktori | Workflow GitHub Actions CI ([ci.yml](.github/workflows/ci.yml): `node --check` + `npm test`) & CD ([cd.yml](.github/workflows/cd.yml))   |
 | [db/schema.sql](db/schema.sql)                     | File      | Skema dasar DDL PostgreSQL idempoten + seed 9 fasilitas awal                                                                             |
-| [db/migrations/](db/migrations/)                   | Direktori | Migrasi SQL aditif & idempoten (`001_group2_available_from_faq_profile.sql`, `002_group3_summary_and_tracking.sql`, `003_maintenance_logs.sql`) |
+| [db/migrations/](db/migrations/)                   | Direktori | Migrasi SQL aditif & idempoten (`001`–`004`: `001_group2_available_from_faq_profile.sql`, `002_group3_summary_and_tracking.sql`, `003_maintenance_logs.sql`, `004_chat_answers.sql`) |
 | [scripts/create-admin.js](scripts/create-admin.js) | File      | Utilitas CLI untuk membuat/memperbarui akun admin (`bcrypt` cost 12)                                                                     |
 | [src/server.js](src/server.js)                     | File      | Entry point server HTTP (`0.0.0.0:PORT`) & _graceful shutdown_                                                                           |
 | [src/app.js](src/app.js)                           | File      | Perakitan aplikasi Express, middleware global, `/health`, `/uploads`, `/share`, dan mounting rute                                        |
@@ -320,6 +320,7 @@ _(Seluruh endpoint di bawah ini wajib autentikasi `requireAdmin`.)_
 | `GET`    | `/api/admin/indicators`                | Query: `rumah?`, `ac?`, `periode?`                                                                                                   | `200 { data: { filter, occupancy, traffic, chat, promotion_channels } }` (tren keterisian, trafik & chat 30 hari + topik belum terjawab, perbandingan saluran 2×28h) | [src/routes/admin.js](src/routes/admin.js) |
 | `GET`    | `/api/admin/indicators/occupancy-cycles` | —                                                                                                                                  | `200 { data: OccupancyCycles }` (siklus hunian per kamar, median kosong, kekosongan berjalan, perawatan berulang)      | [src/routes/admin.js](src/routes/admin.js) |
 | `GET`    | `/api/admin/indicators/export`         | Query wajib: `jenis=status\|harian`                                                                                                  | `200 text/csv; charset=utf-8` (unduhan file CSV RFC 4180 tanpa PII)                                                    | [src/routes/admin.js](src/routes/admin.js) |
+| `GET`    | `/api/admin/chat-answers`              | —                                                                                                                                    | `200 { data: ChatAnswer[], meta }` (maks 50 riwayat jawaban chatbot tersamar terbaru; retensi otomatis 90 hari, `no-store`) | [src/routes/admin.js](src/routes/admin.js) |
 | `GET`    | `/api/admin/facilities`                | —                                                                                                                                    | `200 { data: Facility[] }`                                                                                             | [src/routes/admin.js](src/routes/admin.js) |
 | `GET`    | `/api/admin/rooms`                     | —                                                                                                                                    | `200 { data: AdminRoom[] }` (termasuk draft, nonaktif, & `available_from`)                                             | [src/routes/admin.js](src/routes/admin.js) |
 | `POST`   | `/api/admin/rooms`                     | `{ code, room_type, house, price_monthly, has_ac?, size_m2?, description?, status?, available_from?, verification_status?, facility_ids? }` | `201 { data: AdminRoom }`; `422` duplikat kode / tanggal atau fasilitas tidak valid                                    | [src/routes/admin.js](src/routes/admin.js) |
@@ -362,6 +363,7 @@ fasilitas awal), lalu diperluas secara inkremental melalui berkas migrasi di
 | [001_group2_available_from_faq_profile.sql](db/migrations/001_group2_available_from_faq_profile.sql) | PR `#4`      | Kolom `rooms.available_from`, indeks `room_events_wa_click_30d_idx`, tabel `faq_entries`, kolom `property_settings` (`gender`, `electricity_included`, `shared_facilities`) |
 | [002_group3_summary_and_tracking.sql](db/migrations/002_group3_summary_and_tracking.sql)             | PR `#5`–`#6` | Kolom `property_settings.official_data_from`, tabel `room_status_events`, kolom `room_events.source`, tabel `catalog_daily_metrics`, tabel `chat_events`   |
 | [003_maintenance_logs.sql](db/migrations/003_maintenance_logs.sql)                                   | PR `#10`     | Tabel `maintenance_logs` (catatan perawatan kamar & area bersama tanpa PII/biaya + constraint `done_day`) dan indeks `idx_maintenance_logs_status_day`, `idx_maintenance_logs_location_day` |
+| [004_chat_answers.sql](db/migrations/004_chat_answers.sql)                                           | PR `#13`     | Tabel `chat_answers` (riwayat jawaban chatbot tersamar, `intent`, `source_type`, `is_fallback`, `confidence`, `day_wib`, `created_at`, retensi otomatis 90 hari; nol pertanyaan/identitas pengunjung) dan indeks `idx_chat_answers_created_at`, `idx_chat_answers_day_wib` |
 
 ```mermaid
 erDiagram
@@ -424,6 +426,16 @@ erDiagram
     text source_type
     boolean is_fallback
     int matched_rooms_count
+  }
+  chat_answers {
+    bigint id PK
+    text answer_text
+    text intent
+    text source_type
+    boolean is_fallback
+    real confidence
+    date day_wib
+    timestamptz created_at
   }
   faq_entries {
     int id PK
@@ -519,6 +531,7 @@ npm run db:schema
 psql "$DATABASE_URL" -f db/migrations/001_group2_available_from_faq_profile.sql
 psql "$DATABASE_URL" -f db/migrations/002_group3_summary_and_tracking.sql
 psql "$DATABASE_URL" -f db/migrations/003_maintenance_logs.sql
+psql "$DATABASE_URL" -f db/migrations/004_chat_answers.sql
 
 # 5. Buat atau perbarui akun admin (password minimal 8 karakter)
 npm run admin:create -- admin@example.com PasswordMinimal8Karakter
@@ -535,7 +548,7 @@ npm run dev
 # Mode produksi
 npm start
 
-# Menjalankan seluruh unit test (55 test dengan Node built-in test runner)
+# Menjalankan seluruh unit test (65 test dengan Node built-in test runner)
 # Pastikan .env tersedia, atau isi JWT_SECRET & DATABASE_URL sementara di shell
 npm test
 
