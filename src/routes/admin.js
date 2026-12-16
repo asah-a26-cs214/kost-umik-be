@@ -13,6 +13,13 @@ import {
   updateFaqSchema,
 } from '../lib/faq.js';
 import { computeOwnerSummary, parseSummaryMonth } from '../lib/ownerSummary.js';
+import {
+  computeOccupancyIndicators,
+  parseIndicatorFilter,
+  summarizeChat30d,
+  summarizeTraffic30d,
+} from '../lib/indicators.js';
+import { buildDailyRecapCsv, buildStatusHistoryCsv } from '../lib/indicatorsCsv.js';
 
 // Semua route di file ini sudah dilindungi requireAdmin di app.js
 
@@ -180,6 +187,136 @@ r.get('/owner-summary', async (req, res) => {
 
   res.set('Cache-Control', 'no-store');
   res.json({ data: summary });
+});
+
+// GET /api/admin/indicators?rumah=&ac=&periode=  (Indikator usaha: keterisian, trafik 30h, chat 30h)
+r.get('/indicators', async (req, res) => {
+  const filter = parseIndicatorFilter(req.query || {});
+  const now = new Date();
+  const win30 = wibWindow30Days(now);
+  const periodMeta = {
+    start: win30.start,
+    end: win30.end,
+    days: win30.days,
+    label: win30.label,
+  };
+
+  const [
+    { rows: rooms },
+    { rows: statusEvents },
+    { rows: visitMetricRows },
+    { rows: waClickRows },
+    { rows: chatEvents },
+  ] = await Promise.all([
+    query(`
+      SELECT id, code, room_type, house, has_ac, status,
+             is_active, verification_status, data_source, updated_at
+      FROM rooms
+      ORDER BY code ASC
+    `),
+    query(`
+      SELECT id, room_id, room_code, kind, from_value, to_value, is_demo, created_at
+      FROM room_status_events
+      WHERE is_demo = false
+      ORDER BY created_at ASC, id ASC
+    `),
+    query(
+      `SELECT to_char(day_wib, 'YYYY-MM-DD') AS day_wib, metric, count
+       FROM catalog_daily_metrics
+       WHERE day_wib >= $1::date AND day_wib <= $2::date`,
+      [win30.start, win30.end],
+    ),
+    query(
+      `SELECT COALESCE(e.source, 'langsung') AS source, COUNT(e.id)::int AS clicks
+       FROM room_events e
+       JOIN rooms r ON r.id = e.room_id
+       WHERE e.event_type = 'wa_click'
+         AND e.is_demo = false
+         AND e.created_at >= $1
+         AND e.created_at < $2
+         AND r.is_active = true
+         AND r.verification_status = 'verified'
+       GROUP BY COALESCE(e.source, 'langsung')`,
+      [win30.startUtcIso, win30.endUtcExclusiveIso],
+    ),
+    query(
+      `SELECT to_char(day_wib, 'YYYY-MM-DD') AS day_wib, intent, source_type, is_fallback
+       FROM chat_events
+       WHERE day_wib >= $1::date AND day_wib <= $2::date`,
+      [win30.start, win30.end],
+    ),
+  ]);
+
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    data: {
+      filter,
+      occupancy: computeOccupancyIndicators(rooms, statusEvents, filter, now),
+      traffic: summarizeTraffic30d(visitMetricRows, waClickRows, periodMeta),
+      chat: summarizeChat30d(chatEvents, periodMeta),
+    },
+  });
+});
+
+// GET /api/admin/indicators/export?jenis=status|harian  (Unduh CSV UTF-8 RFC 4180, nol PII)
+r.get('/indicators/export', async (req, res) => {
+  const jenis = typeof req.query?.jenis === 'string' ? req.query.jenis.trim() : '';
+  if (jenis !== 'status' && jenis !== 'harian') {
+    throw new HttpError(422, 'Parameter jenis harus bernilai status atau harian.');
+  }
+
+  const today = wibToday();
+  const { rows: propRows } = await query(
+    "SELECT to_char(official_data_from, 'YYYY-MM-DD') AS official_data_from FROM property_settings WHERE id = 1",
+  );
+  const officialDataFrom = propRows[0]?.official_data_from ?? null;
+
+  let csvBody;
+  let filename;
+
+  if (jenis === 'status') {
+    const [{ rows: events }, { rows: rooms }] = await Promise.all([
+      query(`
+        SELECT id, room_id, room_code, kind, from_value, to_value, is_demo, created_at
+        FROM room_status_events
+        ORDER BY created_at ASC, id ASC
+      `),
+      query('SELECT id, code, house, has_ac FROM rooms ORDER BY code ASC'),
+    ]);
+    csvBody = buildStatusHistoryCsv(events, rooms, officialDataFrom);
+    filename = `kost-umik-susi-riwayat-status-${today}.csv`;
+  } else {
+    const [{ rows: visitMetricRows }, { rows: waClickDailyRows }] = await Promise.all([
+      query(`
+        SELECT to_char(day_wib, 'YYYY-MM-DD') AS day_wib, metric, count
+        FROM catalog_daily_metrics
+        ORDER BY day_wib ASC, metric ASC
+      `),
+      query(`
+        SELECT to_char(e.created_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD') AS day_wib,
+               COALESCE(e.source, 'langsung') AS source,
+               COUNT(e.id)::int AS clicks
+        FROM room_events e
+        JOIN rooms r ON r.id = e.room_id
+        WHERE e.event_type = 'wa_click'
+          AND e.is_demo = false
+          AND r.is_active = true
+          AND r.verification_status = 'verified'
+        GROUP BY 1, 2
+        ORDER BY 1 ASC, 2 ASC
+      `),
+    ]);
+    csvBody = buildDailyRecapCsv(visitMetricRows, waClickDailyRows, officialDataFrom);
+    filename = `kost-umik-susi-rekap-harian-${today}.csv`;
+  }
+
+  res.set({
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="${filename}"`,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.status(200).send(csvBody);
 });
 
 // GET /api/admin/summary  (dashboard ringkasan, FR-15 + klik WA 30 hari + pengingat tanggal lewat)
