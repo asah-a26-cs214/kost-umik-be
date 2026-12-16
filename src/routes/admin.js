@@ -20,6 +20,7 @@ import {
   summarizeTraffic30d,
 } from '../lib/indicators.js';
 import { buildDailyRecapCsv, buildStatusHistoryCsv } from '../lib/indicatorsCsv.js';
+import { computeOccupancyCycles } from '../lib/occupancyCycles.js';
 
 // Semua route di file ini sudah dilindungi requireAdmin di app.js
 
@@ -256,6 +257,37 @@ r.get('/indicators', async (req, res) => {
       chat: summarizeChat30d(chatEvents, periodMeta),
     },
   });
+});
+
+// GET /api/admin/indicators/occupancy-cycles  (Siklus hunian 1 tahun berjalan sampai akhir kemarin WIB)
+r.get('/indicators/occupancy-cycles', async (_req, res) => {
+  const now = new Date();
+  const [{ rows: rooms }, { rows: statusEvents }, property] = await Promise.all([
+    query(`
+      SELECT id, code, room_type, house, has_ac, status,
+             is_active, verification_status, data_source, updated_at
+      FROM rooms
+      ORDER BY code ASC
+    `),
+    query(`
+      SELECT id, room_id, room_code, kind, from_value, to_value, is_demo, created_at
+      FROM room_status_events
+      ORDER BY created_at ASC, id ASC
+    `),
+    getProperty(),
+  ]);
+
+  const data = computeOccupancyCycles({
+    rooms,
+    statusEvents,
+    maintenanceLogs: [],
+    maintenanceConnected: false,
+    officialDataFrom: property?.official_data_from ?? null,
+    now,
+  });
+
+  res.set('Cache-Control', 'no-store');
+  res.json({ data });
 });
 
 // GET /api/admin/indicators/export?jenis=status|harian  (Unduh CSV UTF-8 RFC 4180, nol PII)
