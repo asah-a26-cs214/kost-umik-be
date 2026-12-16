@@ -3,6 +3,7 @@
 
 import { parseIsoDate, wibToday } from './wibDate.js';
 import { TRAFFIC_SOURCES, TRAFFIC_SOURCE_LABELS } from './trafficSource.js';
+import { summarizeMaintenanceForMonth } from './maintenance.js';
 
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -218,6 +219,7 @@ export function buildOwnerActionBrief({
   roomsSummary,
   trafficRows,
   chatEvents,
+  pendingMaintenanceCount = 0,
 }) {
   if (!officialDataFrom || !parseIsoDate(officialDataFrom)) {
     return { state: 'unset', start: null, end: null, partial: false, actions: [] };
@@ -234,29 +236,34 @@ export function buildOwnerActionBrief({
   if (roomsSummary.unconfirmed > 0) {
     actions.push({ kind: 'unconfirmed', count: roomsSummary.unconfirmed });
   }
-  if (roomsSummary.available > 0) {
+  if (pendingMaintenanceCount > 0) {
+    actions.push({ kind: 'maintenance', count: pendingMaintenanceCount });
+  }
+  if (roomsSummary.available > 0 && actions.length < 3) {
     actions.push({ kind: 'promotion', count: roomsSummary.available });
   }
 
-  const fallbackChats = (chatEvents || []).filter(
-    (e) =>
-      e.day_wib &&
-      e.day_wib >= start &&
-      e.day_wib <= end &&
-      (e.is_fallback || e.source_type === 'fallback'),
-  ).length;
+  if (actions.length < 3) {
+    const fallbackChats = (chatEvents || []).filter(
+      (e) =>
+        e.day_wib &&
+        e.day_wib >= start &&
+        e.day_wib <= end &&
+        (e.is_fallback || e.source_type === 'fallback'),
+    ).length;
 
-  if (fallbackChats > 0) {
-    actions.push({ kind: 'faq', count: fallbackChats });
-  } else {
-    const totalVisits = trafficRows.reduce((sum, r) => sum + r.visits, 0);
-    const totalClicks = trafficRows.reduce((sum, r) => sum + r.clicks, 0);
-    if (totalVisits > 0 && totalClicks === 0) {
-      actions.push({ kind: 'visitsWithoutClicks', count: totalVisits });
+    if (fallbackChats > 0) {
+      actions.push({ kind: 'faq', count: fallbackChats });
+    } else {
+      const totalVisits = trafficRows.reduce((sum, r) => sum + r.visits, 0);
+      const totalClicks = trafficRows.reduce((sum, r) => sum + r.clicks, 0);
+      if (totalVisits > 0 && totalClicks === 0) {
+        actions.push({ kind: 'visitsWithoutClicks', count: totalVisits });
+      }
     }
   }
 
-  return { state: 'official', start, end, partial, actions };
+  return { state: 'official', start, end, partial, actions: actions.slice(0, 3) };
 }
 
 export function computeOwnerSummary(input, month) {
@@ -361,6 +368,7 @@ export function computeOwnerSummary(input, month) {
     });
 
   const officialDataFrom = parseIsoDate(input.officialDataFrom || '')?.iso ?? null;
+  const maintenanceSummary = summarizeMaintenanceForMonth(input.maintenanceLogs || [], month);
 
   return {
     month: {
@@ -382,6 +390,7 @@ export function computeOwnerSummary(input, month) {
       roomsSummary,
       trafficRows,
       chatEvents: input.chatEvents || [],
+      pendingMaintenanceCount: maintenanceSummary.pending_count,
     }),
     rooms: roomsSummary,
     movements,
@@ -395,5 +404,6 @@ export function computeOwnerSummary(input, month) {
       total: chatTotal,
       rows: chatRows,
     },
+    maintenance: maintenanceSummary,
   };
 }
