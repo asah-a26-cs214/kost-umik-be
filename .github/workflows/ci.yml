@@ -38,3 +38,9 @@ jobs:
             echo "Checking $file"
             node --check "$file"
           done < <(find src scripts -type f -name '*.js' -print0)
+
+      - name: Run unit tests
+        env:
+          JWT_SECRET: ci-test-jwt-secret-placeholder-32-chars
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/kost_umik_test
+        run: npm test
