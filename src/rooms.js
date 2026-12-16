@@ -1,4 +1,5 @@
 import { config } from './config.js';
+import { effectivePublicAvailableFrom } from './lib/wibDate.js';
 
 /**
  * Query dasar kamar lengkap dengan fasilitas dan foto (JSON agregat).
@@ -7,6 +8,7 @@ import { config } from './config.js';
 export const ROOM_SELECT = `
 SELECT r.id, r.code, r.room_type, r.house, r.price_monthly, r.has_ac,
        r.size_m2::float AS size_m2, r.description, r.status,
+       to_char(r.available_from, 'YYYY-MM-DD') AS available_from,
        r.is_active, r.verification_status, r.updated_at,
        COALESCE((
          SELECT json_agg(json_build_object('id', f.id, 'name', f.name, 'icon', f.icon)
@@ -45,6 +47,9 @@ export function mapRoom(row, { admin = false } = {}) {
     size_m2: row.size_m2,
     description: row.description,
     status: row.status,
+    available_from: admin
+      ? (row.available_from ?? null)
+      : effectivePublicAvailableFrom(row.available_from, row.status),
     updated_at: row.updated_at,
     facilities: row.facilities,
     photos: row.photos.map((p) => ({
