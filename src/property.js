@@ -6,14 +6,22 @@ export const DEFAULT_ROOM_WA_TEMPLATE =
 const GENERIC_TEMPLATE = 'Halo pengelola Kost Umik Susi 👋, saya ingin bertanya tentang ketersediaan kamar kost.';
 
 export async function getProperty() {
-  const { rows } = await query('SELECT * FROM property_settings WHERE id = 1');
+  const { rows } = await query(`
+    SELECT id, name, address, maps_url, latitude, longitude,
+           whatsapp_number, wa_message_template,
+           gender, electricity_included, shared_facilities,
+           to_char(official_data_from, 'YYYY-MM-DD') AS official_data_from,
+           updated_at
+    FROM property_settings
+    WHERE id = 1
+  `);
   return rows[0] ?? null;
 }
 
-/** Data properti untuk publik. Template pesan disembunyikan karena dipakai di server. */
+/** Data properti untuk publik. Template pesan dan tanggal mulai data resmi disembunyikan. */
 export function toPublicProperty(property) {
   if (!property) return null;
-  const { id, updated_at, wa_message_template, ...rest } = property;
+  const { id, updated_at, wa_message_template, official_data_from, ...rest } = property;
   return rest;
 }
 

@@ -5,13 +5,14 @@ import { ROOM_SELECT, mapRoom, fileUrl } from '../rooms.js';
 import { HttpError } from '../errors.js';
 import { getProperty } from '../property.js';
 import { upload, checkImageSignature, storeUploadedFiles, removeStored } from '../lib/upload.js';
-import { validateAvailableFrom, wibToday, wibWindow30Days } from '../lib/wibDate.js';
+import { parseIsoDate, validateAvailableFrom, wibToday, wibWindow30Days } from '../lib/wibDate.js';
 import {
   createFaqSchema,
   faqStatusPatchSchema,
   sortFaqEntries,
   updateFaqSchema,
 } from '../lib/faq.js';
+import { computeOwnerSummary, parseSummaryMonth } from '../lib/ownerSummary.js';
 
 // Semua route di file ini sudah dilindungi requireAdmin di app.js
 
@@ -104,6 +105,82 @@ async function fetchRoom(id) {
   if (!rows.length) throw new HttpError(404, 'Kamar tidak ditemukan');
   return mapRoom(rows[0], { admin: true });
 }
+
+async function recordStatusEvent(client, { roomId, roomCode, kind, fromValue = null, toValue }) {
+  await client.query(
+    `INSERT INTO room_status_events (room_id, room_code, kind, from_value, to_value)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [roomId, roomCode, kind, fromValue, toValue],
+  );
+}
+
+// GET /api/admin/owner-summary?bulan=YYYY-MM  (Ringkasan bulanan pemilik)
+r.get('/owner-summary', async (req, res) => {
+  const rawMonth = typeof req.query?.bulan === 'string' ? req.query.bulan : undefined;
+  const month = parseSummaryMonth(rawMonth);
+
+  const [
+    { rows: rooms },
+    { rows: statusEvents },
+    { rows: visitMetricRows },
+    { rows: waClickRows },
+    { rows: chatEvents },
+    property,
+  ] = await Promise.all([
+    query(`
+      SELECT id, code, status, is_active, verification_status, data_source, updated_at
+      FROM rooms
+      ORDER BY code ASC
+    `),
+    query(`
+      SELECT id, room_id, room_code, kind, from_value, to_value, is_demo, created_at
+      FROM room_status_events
+      WHERE is_demo = false
+      ORDER BY created_at ASC, id ASC
+    `),
+    query(
+      `SELECT to_char(day_wib, 'YYYY-MM-DD') AS day_wib, metric, count
+       FROM catalog_daily_metrics
+       WHERE day_wib >= $1::date AND day_wib <= $2::date`,
+      [month.start, month.end],
+    ),
+    query(
+      `SELECT COALESCE(e.source, 'langsung') AS source, COUNT(e.id)::int AS clicks
+       FROM room_events e
+       JOIN rooms r ON r.id = e.room_id
+       WHERE e.event_type = 'wa_click'
+         AND e.is_demo = false
+         AND e.created_at >= $1
+         AND e.created_at < $2
+         AND r.is_active = true
+         AND r.verification_status = 'verified'
+       GROUP BY COALESCE(e.source, 'langsung')`,
+      [month.startUtcIso, month.endUtcExclusiveIso],
+    ),
+    query(
+      `SELECT to_char(day_wib, 'YYYY-MM-DD') AS day_wib, intent, source_type, is_fallback, matched_rooms_count
+       FROM chat_events
+       WHERE day_wib >= $1::date AND day_wib <= $2::date`,
+      [month.start, month.end],
+    ),
+    getProperty(),
+  ]);
+
+  const summary = computeOwnerSummary(
+    {
+      rooms,
+      statusEvents,
+      visitMetricRows,
+      waClickRows,
+      chatEvents,
+      officialDataFrom: property?.official_data_from ?? null,
+    },
+    month,
+  );
+
+  res.set('Cache-Control', 'no-store');
+  res.json({ data: summary });
+});
 
 // GET /api/admin/summary  (dashboard ringkasan, FR-15 + klik WA 30 hari + pengingat tanggal lewat)
 r.get('/summary', async (_req, res) => {
@@ -230,6 +307,26 @@ r.post('/rooms', async (req, res) => {
         ],
       );
       const id = rows[0].id;
+      const verification = body.verification_status ?? 'draft';
+      await recordStatusEvent(client, { roomId: id, roomCode: body.code, kind: 'created', toValue: 'created' });
+      if (nextStatus !== 'unconfirmed') {
+        await recordStatusEvent(client, {
+          roomId: id,
+          roomCode: body.code,
+          kind: 'status',
+          fromValue: 'unconfirmed',
+          toValue: nextStatus,
+        });
+      }
+      if (verification === 'verified') {
+        await recordStatusEvent(client, {
+          roomId: id,
+          roomCode: body.code,
+          kind: 'verified',
+          fromValue: 'draft',
+          toValue: 'verified',
+        });
+      }
       if (body.facility_ids) await syncFacilities(client, id, [...new Set(body.facility_ids)]);
       return id;
     });
@@ -248,13 +345,15 @@ r.put('/rooms/:id', async (req, res) => {
   try {
     await withTx(async (client) => {
       const { rows: existingRows } = await client.query(
-        `SELECT status, to_char(available_from, 'YYYY-MM-DD') AS available_from
+        `SELECT code, status, verification_status, to_char(available_from, 'YYYY-MM-DD') AS available_from
          FROM rooms WHERE id = $1 FOR UPDATE`,
         [id],
       );
       if (!existingRows.length) throw new HttpError(404, 'Kamar tidak ditemukan');
 
-      const nextStatus = body.status ?? existingRows[0].status;
+      const prev = existingRows[0];
+      const nextStatus = body.status ?? prev.status;
+      const nextCode = body.code ?? prev.code;
       const effectiveBody = { ...body };
 
       if (body.available_from !== undefined) {
@@ -286,6 +385,25 @@ r.put('/rooms/:id', async (req, res) => {
       }
 
       if (body.facility_ids) await syncFacilities(client, id, [...new Set(body.facility_ids)]);
+
+      if (body.status !== undefined && body.status !== prev.status) {
+        await recordStatusEvent(client, {
+          roomId: id,
+          roomCode: nextCode,
+          kind: 'status',
+          fromValue: prev.status,
+          toValue: body.status,
+        });
+      }
+      if (body.verification_status !== undefined && body.verification_status !== prev.verification_status) {
+        await recordStatusEvent(client, {
+          roomId: id,
+          roomCode: nextCode,
+          kind: 'verified',
+          fromValue: prev.verification_status,
+          toValue: body.verification_status,
+        });
+      }
     });
   } catch (err) {
     throw mapDbError(err);
@@ -324,11 +442,29 @@ r.patch('/rooms/:id/status', async (req, res) => {
 
   const nextAvailableFrom = body.status === 'occupied' ? availCheck.value : null;
 
-  const { rowCount } = await query(
-    'UPDATE rooms SET status = $1, available_from = $2, updated_at = now() WHERE id = $3',
-    [body.status, nextAvailableFrom, id],
-  );
-  if (!rowCount) throw new HttpError(404, 'Kamar tidak ditemukan');
+  await withTx(async (client) => {
+    const { rows: existingRows } = await client.query(
+      'SELECT code, status FROM rooms WHERE id = $1 FOR UPDATE',
+      [id],
+    );
+    if (!existingRows.length) throw new HttpError(404, 'Kamar tidak ditemukan');
+
+    const prev = existingRows[0];
+    await client.query(
+      'UPDATE rooms SET status = $1, available_from = $2, updated_at = now() WHERE id = $3',
+      [body.status, nextAvailableFrom, id],
+    );
+
+    if (body.status !== prev.status) {
+      await recordStatusEvent(client, {
+        roomId: id,
+        roomCode: prev.code,
+        kind: 'status',
+        fromValue: prev.status,
+        toValue: body.status,
+      });
+    }
+  });
 
   res.json({ data: await fetchRoom(id) });
 });
@@ -472,17 +608,28 @@ const propertyBody = z.object({
   gender: z.enum(['putra', 'putri', 'campur']).nullable().optional(),
   electricity_included: z.enum(['termasuk', 'tidak', 'tidak_diketahui']).nullable().optional(),
   shared_facilities: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+  official_data_from: z.string().trim().max(20).nullable().optional(),
 });
 
 // PUT /api/admin/property
 r.put('/property', async (req, res) => {
   const b = propertyBody.parse(req.body);
 
+  let officialDataFrom = null;
+  const hasOfficialDate = b.official_data_from !== undefined;
+  if (hasOfficialDate && b.official_data_from !== null && b.official_data_from !== '') {
+    const parsed = parseIsoDate(b.official_data_from);
+    if (!parsed) {
+      throw new HttpError(422, 'Tanggal mulai data resmi harus berupa tanggal yang sah (YYYY-MM-DD).');
+    }
+    officialDataFrom = parsed.iso;
+  }
+
   await query(
     `INSERT INTO property_settings
        (id, name, address, maps_url, latitude, longitude, whatsapp_number, wa_message_template,
-        gender, electricity_included, shared_facilities, updated_at)
-     VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+        gender, electricity_included, shared_facilities, official_data_from, updated_at)
+     VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $12, now())
      ON CONFLICT (id) DO UPDATE SET
        name = EXCLUDED.name,
        address = EXCLUDED.address,
@@ -497,6 +644,10 @@ r.put('/property', async (req, res) => {
          WHEN $11::boolean THEN EXCLUDED.shared_facilities
          ELSE property_settings.shared_facilities
        END,
+       official_data_from = CASE
+         WHEN $13::boolean THEN EXCLUDED.official_data_from
+         ELSE property_settings.official_data_from
+       END,
        updated_at = now()`,
     [
       b.name,
@@ -510,6 +661,8 @@ r.put('/property', async (req, res) => {
       b.electricity_included ?? null,
       b.shared_facilities ?? [],
       b.shared_facilities !== undefined,
+      officialDataFrom,
+      hasOfficialDate,
     ],
   );
 

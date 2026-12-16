@@ -20,7 +20,14 @@ import {
   isAiUnableOrTroubleReply,
   resolveAiRouteMeta,
 } from '../lib/chatHelpers.js';
-import { wibWindow30Days } from '../lib/wibDate.js';
+import { wibToday, wibWindow30Days } from '../lib/wibDate.js';
+import {
+  FILTER_USAGE_KEYS,
+  TRACKED_PAGES,
+  TRAFFIC_SOURCES,
+  buildVisitMetricKeys,
+  normalizeTrafficSource,
+} from '../lib/trafficSource.js';
 import {
   MOST_ASKED_COUNT_LABEL,
   MOST_ASKED_EMPTY_MESSAGE,
@@ -184,9 +191,10 @@ r.get('/property', async (_req, res) => {
 const eventBody = z.object({
   room_code: z.string().min(1).max(20),
   event_type: z.enum(['room_view', 'wa_click']),
+  source: z.enum(TRAFFIC_SOURCES).optional(),
 });
 
-// POST /api/events  (FR-10, fitur tambahan)
+// POST /api/events  (FR-10, fitur tambahan + sumber promosi opsional)
 r.post('/events', limiter(60), optionalAdmin, async (req, res) => {
   const body = eventBody.parse(req.body);
 
@@ -196,14 +204,58 @@ r.post('/events', limiter(60), optionalAdmin, async (req, res) => {
   if (!rows.length) throw new HttpError(404, 'Kamar tidak ditemukan');
 
   // Aktivitas admin ditandai sebagai demo agar tidak masuk statistik
-  await query('INSERT INTO room_events (room_id, event_type, is_demo) VALUES ($1, $2, $3)', [
+  await query('INSERT INTO room_events (room_id, event_type, is_demo, source) VALUES ($1, $2, $3, $4)', [
     rows[0].id,
     body.event_type,
     Boolean(req.admin),
+    normalizeTrafficSource(body.source),
   ]);
 
   res.status(201).json({ ok: true });
 });
+
+const visitBody = z.object({
+  source: z.enum(TRAFFIC_SOURCES).optional(),
+  page: z.enum(TRACKED_PAGES).nullable().optional(),
+  filters: z.array(z.enum(FILTER_USAGE_KEYS)).max(4).optional().default([]),
+});
+
+// POST /api/visits  (Counter agregat harian WIB per sumber/halaman/saringan; nol data pribadi)
+r.post('/visits', limiter(120), optionalAdmin, async (req, res) => {
+  const body = visitBody.parse(req.body);
+  // Aktivitas admin tidak dicatat agar statistik publik tetap bersih
+  if (req.admin) return res.status(201).json({ ok: true });
+
+  const metrics = buildVisitMetricKeys({
+    source: body.source,
+    page: body.page ?? null,
+    filters: body.filters,
+  });
+
+  if (metrics.length > 0) {
+    const dayWib = wibToday();
+    await query(
+      `INSERT INTO catalog_daily_metrics (day_wib, metric, count)
+       SELECT $1::date, UNNEST($2::text[]), 1
+       ON CONFLICT (day_wib, metric) DO UPDATE SET count = catalog_daily_metrics.count + 1`,
+      [dayWib, metrics],
+    );
+  }
+
+  res.status(201).json({ ok: true });
+});
+
+async function recordChatMetadata({ intent, sourceType, isFallback, matchedRoomsCount }) {
+  try {
+    await query(
+      `INSERT INTO chat_events (day_wib, intent, source_type, is_fallback, matched_rooms_count)
+       VALUES ($1::date, $2, $3, $4, $5)`,
+      [wibToday(), intent ?? null, sourceType, Boolean(isFallback), Number(matchedRoomsCount || 0)],
+    );
+  } catch (err) {
+    console.warn('[chat] gagal mencatat metadata anonim:', err.message);
+  }
+}
 
 const predictPriceBody = z.object({
   province: z.string().max(80).nullable().optional(),
@@ -334,34 +386,40 @@ r.post('/chat', limiter(20), async (req, res) => {
     aiResult.intent === 'keluhan' &&
     (guardrailFallback.intent === 'keluhan' || !dynamicResult.handled);
 
+  const sendChatReply = (data) => {
+    recordChatMetadata({
+      intent: data.intent,
+      sourceType: data.source_type,
+      isFallback: data.fallback,
+      matchedRoomsCount: Array.isArray(data.matched_rooms) ? data.matched_rooms.length : 0,
+    });
+    return res.json({ data });
+  };
+
   if (isAiOoc || isConfirmedComplaint) {
-    return res.json({
-      data: {
-        answer: cleanProductionReply(aiResult.reply),
-        intent: aiResult.intent,
-        confidence: aiResult.confidence,
-        fallback: false,
-        source_type: 'static_kb',
-        sources: [],
-        matched_rooms: [],
-        whatsapp_url: null,
-      },
+    return sendChatReply({
+      answer: cleanProductionReply(aiResult.reply),
+      intent: aiResult.intent,
+      confidence: aiResult.confidence,
+      fallback: false,
+      source_type: 'static_kb',
+      sources: [],
+      matched_rooms: [],
+      whatsapp_url: null,
     });
   }
 
   // Guardrail lokal saat layanan AI mati/tidak aktif agar keluhan atau OOC tidak salah dijawab katalog kamar
   if (guardrailFallback.handled) {
-    return res.json({
-      data: {
-        answer: cleanProductionReply(guardrailFallback.answer),
-        intent: guardrailFallback.intent,
-        confidence: 0.9,
-        fallback: false,
-        source_type: 'static_kb',
-        sources: [],
-        matched_rooms: [],
-        whatsapp_url: null,
-      },
+    return sendChatReply({
+      answer: cleanProductionReply(guardrailFallback.answer),
+      intent: guardrailFallback.intent,
+      confidence: 0.9,
+      fallback: false,
+      source_type: 'static_kb',
+      sources: [],
+      matched_rooms: [],
+      whatsapp_url: null,
     });
   }
 
@@ -379,68 +437,60 @@ r.post('/chat', limiter(20), async (req, res) => {
       const hybridAnswer = cleanAiReply
         ? `${dynamicResult.answer}\n\n**Informasi Tambahan:**\n${cleanAiReply}`
         : dynamicResult.answer;
-      return res.json({
-        data: {
-          answer: cleanProductionReply(hybridAnswer),
-          intent: aiResult.intent || 'tanya_ketersediaan',
-          confidence: Math.max(0.85, Number(aiResult.confidence || 0)),
-          fallback: false,
-          source_type: 'hybrid',
-          sources: [],
-          matched_rooms: dynamicResult.matchedRooms,
-          whatsapp_url: null,
-        },
+      return sendChatReply({
+        answer: cleanProductionReply(hybridAnswer),
+        intent: aiResult.intent || 'tanya_ketersediaan',
+        confidence: Math.max(0.85, Number(aiResult.confidence || 0)),
+        fallback: false,
+        source_type: 'hybrid',
+        sources: [],
+        matched_rooms: dynamicResult.matchedRooms,
+        whatsapp_url: null,
       });
     }
 
     const isDynamicFallback = Boolean(dynamicResult.isFallbackTrouble);
-    return res.json({
-      data: {
-        answer: cleanProductionReply(dynamicResult.answer),
-        intent: analysis.isCompare
-          ? 'banding_kamar'
-          : analysis.isRecommend
-            ? 'rekomendasi_kamar'
-            : 'tanya_ketersediaan',
-        confidence: 0.95,
-        fallback: isDynamicFallback,
-        source_type: isDynamicFallback ? 'fallback' : 'dynamic_db',
-        sources: [],
-        matched_rooms: dynamicResult.matchedRooms,
-        whatsapp_url: isDynamicFallback ? waUrl : null,
-      },
+    return sendChatReply({
+      answer: cleanProductionReply(dynamicResult.answer),
+      intent: analysis.isCompare
+        ? 'banding_kamar'
+        : analysis.isRecommend
+          ? 'rekomendasi_kamar'
+          : 'tanya_ketersediaan',
+      confidence: 0.95,
+      fallback: isDynamicFallback,
+      source_type: isDynamicFallback ? 'fallback' : 'dynamic_db',
+      sources: [],
+      matched_rooms: dynamicResult.matchedRooms,
+      whatsapp_url: isDynamicFallback ? waUrl : null,
     });
   }
 
   // 3. Pertanyaan pengetahuan statis / aturan / FAQ dari layanan AI
   if (aiResult && aiResult.reply) {
     const routeMeta = resolveAiRouteMeta(aiResult);
-    return res.json({
-      data: {
-        answer: cleanProductionReply(aiResult.reply),
-        intent: aiResult.intent || 'rag',
-        confidence: aiResult.confidence ?? 0.8,
-        fallback: routeMeta.fallback,
-        source_type: routeMeta.sourceType,
-        sources: [],
-        matched_rooms: [],
-        whatsapp_url: routeMeta.shouldShowWhatsapp ? waUrl : null,
-      },
+    return sendChatReply({
+      answer: cleanProductionReply(aiResult.reply),
+      intent: aiResult.intent || 'rag',
+      confidence: aiResult.confidence ?? 0.8,
+      fallback: routeMeta.fallback,
+      source_type: routeMeta.sourceType,
+      sources: [],
+      matched_rooms: [],
+      whatsapp_url: routeMeta.shouldShowWhatsapp ? waUrl : null,
     });
   }
 
   // 4. Fallback terakhir jika layanan AI tidak aktif & bukan query dinamis
-  return res.json({
-    data: {
-      answer: FAQ_FALLBACK,
-      intent: 'fallback',
-      confidence: 0,
-      fallback: true,
-      source_type: 'fallback',
-      sources: [],
-      matched_rooms: [],
-      whatsapp_url: waUrl,
-    },
+  return sendChatReply({
+    answer: FAQ_FALLBACK,
+    intent: 'fallback',
+    confidence: 0,
+    fallback: true,
+    source_type: 'fallback',
+    sources: [],
+    matched_rooms: [],
+    whatsapp_url: waUrl,
   });
 });
 
