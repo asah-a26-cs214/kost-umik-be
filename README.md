@@ -49,16 +49,20 @@ dibangun oleh **Tim Capstone A26-CS214** (Asah 2026).
     Graph (`/share/*`).
   - Menyediakan autentikasi JWT berbasis cookie `httpOnly` dan panel admin
     terlindungi untuk CRUD kamar & fasilitas, ubah status cepat + tanggal
-    tersedia, upload foto terkompresi WebP (GCS/disk lokal), manajemen FAQ
-    Biaya & Aturan, profil properti, ringkasan bulanan pemilik, indikator usaha
-    30 hari, serta ekspor CSV UTF-8.
+    tersedia, aktif/nonaktif kamar (_soft toggle_), ringkasan kelengkapan data
+    kamar, upload foto terkompresi WebP (GCS/disk lokal), manajemen FAQ Biaya &
+    Aturan, profil properti (termasuk validasi `official_data_from`), catatan
+    perawatan berbasis database (`maintenance_logs`), ringkasan bulanan pemilik,
+    indikator usaha 30 hari, perbandingan saluran promosi 2×28 hari, siklus
+    hunian per kamar, rekap topik chat belum terjawab, serta ekspor CSV UTF-8.
 - **Target Pengguna:**
   1. **Calon Penghuni (Publik):** Mengakses katalog, detail kamar, halaman
      Biaya & Aturan, kontak WhatsApp, chatbot, dan prediksi harga melalui
      frontend.
-  2. **Pengelola / Admin Kost:** Login untuk mengelola data & foto kamar,
-     status ketersediaan, FAQ Biaya & Aturan, profil properti, serta memantau
-     ringkasan bulanan, indikator usaha, dan unduhan CSV.
+  2. **Pengelola / Admin Kost:** Login untuk mengelola data, status aktif, &
+     foto kamar, status ketersediaan, FAQ Biaya & Aturan, catatan perawatan,
+     profil properti, serta memantau ringkasan bulanan, indikator usaha,
+     perbandingan saluran promosi, siklus hunian, dan unduhan CSV.
 
 ### Hubungan Antar-Project (Cross-Project Relationship)
 
@@ -103,30 +107,58 @@ Project ini berada di tengah arsitektur **3-repo terpisah** Tim A26-CS214:
    - `POST /api/visits` mengakumulasi counter harian WIB di
      `catalog_daily_metrics` per sumber kunjungan, halaman, dan penggunaan
      saringan (nol data pribadi; sesi admin dilewati).
-6. **Ringkasan Bulanan Pemilik (`GET /api/admin/owner-summary`, PR #5):**
+6. **Ringkasan Bulanan Pemilik (`GET /api/admin/owner-summary`, PR #5, #9, #10):**
    Menghasilkan ringkasan bulanan WIB ([src/lib/ownerSummary.js](src/lib/ownerSummary.js)):
    komposisi kamar, perpindahan status dari `room_status_events`, daftar kamar
-   kosong terlama, trafik & klik WA per sumber, rekap metadata chatbot dari
-   `chat_events`, saran operasional, serta pemisahan status masa uji coba vs.
-   data resmi menggunakan `property_settings.official_data_from`.
-7. **Indikator Usaha 30 Hari & Ekspor CSV UTF-8 (`GET /api/admin/indicators`, `GET /api/admin/indicators/export`, PR #6):**
+   kosong terlama, trafik & klik WA per sumber, rekap metadata chatbot & topik
+   chat belum terjawab dari `chat_events`, ringkasan catatan perawatan bulanan
+   dari `maintenance_logs`, saran operasional, serta pemisahan status masa uji
+   coba vs. data resmi menggunakan `property_settings.official_data_from`
+   (divalidasi agar tidak bisa memakai tanggal masa depan WIB).
+7. **Indikator Usaha 30 Hari, Perbandingan Saluran 2×28 Hari, Siklus Hunian & Ekspor CSV UTF-8 (`GET /api/admin/indicators*`, PR #6, #8, #9, #10):**
    - Menyajikan tren keterisian bulanan yang dapat disaring menurut `rumah`,
-     `ac`, dan `periode`, kamar kosong terlama, serta rekap trafik & chatbot 30
-     hari ([src/lib/indicators.js](src/lib/indicators.js)).
+     `ac`, dan `periode`, kamar kosong terlama, rekap trafik & chatbot 30 hari
+     termasuk **topik chat belum terjawab** ([src/lib/indicators.js](src/lib/indicators.js)).
+   - **Perbandingan saluran promosi 2×28 hari** ([src/lib/promotionChannels.js](src/lib/promotionChannels.js))
+     membandingkan performa 4 saluran (`poster`, `bagikan`, `tautan`, `langsung`)
+     antara 28 hari terakhir vs. 28 hari sebelumnya setelah minimal **56 hari
+     sejak `official_data_from`** (status `unset` / `waiting` / `ready`).
+   - **Siklus hunian per kamar** (`GET /api/admin/indicators/occupancy-cycles`,
+     [src/lib/occupancyCycles.js](src/lib/occupancyCycles.js)) menghitung
+     durasi siklus terisi/kosong, median hari kosong, kekosongan berjalan,
+     penanda perawatan berulang, dan hari peninjauan dengan isolasi data uji
+     coba/demo.
    - Mengekspor CSV UTF-8 sesuai RFC 4180 tanpa data pribadi
      ([src/lib/indicatorsCsv.js](src/lib/indicatorsCsv.js)) untuk
      `jenis=status` (riwayat perubahan status kamar) dan `jenis=harian` (rekap
      harian sumber kunjungan, klik WA, dan saringan).
-8. **Chatbot Hybrid AI + Prediksi Harga (`POST /api/chat`, `GET /api/price-options`, `POST /api/predict-price`):**
-   Menggabungkan jawaban dinamis dari data kamar PostgreSQL
-   ([src/lib/chatDynamic.js](src/lib/chatDynamic.js)), guardrail OOC/keluhan,
-   dan Knowledge Base RAG dari layanan AI
-   ([src/lib/aiClient.js](src/lib/aiClient.js)), serta mencatat metadata anonim
-   ke `chat_events` (tanpa menyimpan teks pertanyaan pengunjung).
-9. **Pratinjau Open Graph & Thumbnail (`/share/*`):**
-   Menyajikan HTML meta Open Graph dinamis dan thumbnail JPEG terkompresi via
-   `sharp` untuk tautan katalog dan detail kamar saat dibagikan ke WhatsApp/sosmed.
-10. **Autentikasi Admin & Upload Foto WebP Dual-Backend:**
+8. **Catatan Perawatan Berbasis Database (`/api/admin/maintenance*`, PR #10):**
+   Menyimpan catatan perawatan kamar & area bersama di tabel `maintenance_logs`
+   ([src/lib/maintenance.js](src/lib/maintenance.js)) dengan 7 kategori baku,
+   status `reported` → `in_progress` → `done`, validasi anti-PII (menolak nomor
+   telepon/email) tanpa data biaya, serta terintegrasi ke `GET /api/admin/summary`,
+   `GET /api/admin/owner-summary`, dan `GET /api/admin/indicators/occupancy-cycles`.
+9. **Aktif/Nonaktif Kamar & Kelengkapan Data Kamar (`PATCH /api/admin/rooms/:id/active`, `GET /api/admin/summary`, PR #11):**
+   - Pengelola dapat menonaktifkan/mengaktifkan kembali kamar (`is_active`)
+     secara _soft toggle_ tanpa menghapus riwayat atau foto kamar, sambil
+     mencatat perubahan di `room_status_events`.
+   - `GET /api/admin/summary` menyertakan `incomplete_rooms`
+     ([src/lib/roomCompleteness.js](src/lib/roomCompleteness.js)) untuk
+     mendeteksi kamar aktif tanpa foto, tanpa ukuran, tanpa fasilitas, atau
+     status lama belum diperbarui.
+10. **Chatbot Hybrid AI + Prediksi Harga (`POST /api/chat`, `GET /api/price-options`, `POST /api/predict-price`):**
+    Menggabungkan jawaban dinamis dari data kamar PostgreSQL
+    ([src/lib/chatDynamic.js](src/lib/chatDynamic.js)), guardrail OOC/keluhan,
+    dan Knowledge Base RAG dari layanan AI
+    ([src/lib/aiClient.js](src/lib/aiClient.js)), serta mencatat metadata anonim
+    ke `chat_events` (tanpa menyimpan teks pertanyaan pengunjung). Endpoint
+    `/api/price-options` dan `/api/predict-price` mem-proxy model prediksi harga
+    layanan AI (`kost-umik-susi-ai`) untuk halaman publik maupun perkiraan harga
+    pasar di form tambah/edit kamar panel admin.
+11. **Pratinjau Open Graph & Thumbnail (`/share/*`):**
+    Menyajikan HTML meta Open Graph dinamis dan thumbnail JPEG terkompresi via
+    `sharp` untuk tautan katalog dan detail kamar saat dibagikan ke WhatsApp/sosmed.
+12. **Autentikasi Admin & Upload Foto WebP Dual-Backend:**
     Verifikasi `bcryptjs`, JWT 8 jam pada cookie `httpOnly` (`admin_token`),
     validasi _magic bytes_, optimasi gambar otomatis ke WebP via `sharp`
     ([src/lib/upload.js](src/lib/upload.js)), dan penyimpanan ke Google Cloud
@@ -146,7 +178,7 @@ Project ini berada di tengah arsitektur **3-repo terpisah** Tim A26-CS214:
 | Keamanan & Auth  | `jsonwebtoken`, `bcryptjs`, `cookie-parser`, `helmet`, `cors`, `express-rate-limit` | `^9.0.2`, `^2.4.3`, `^1.4.7`, `^8.0.0`, `^2.8.5`, `^7.4.0` | JWT cookie, hash password, header keamanan, CORS, rate limiting   |
 | Upload & Gambar  | `multer`, `sharp`, `@google-cloud/storage`                                          | `^2.0.0`, `^0.35.6`, `^9.0.0`                              | Upload multipart, kompresi WebP/thumbnail, penyimpanan GCS/lokal  |
 | Konfigurasi      | `dotenv`                                                                            | `^16.4.5`                                                  | Memuat `.env` saat startup                                        |
-| Testing & CI/CD  | `node:test`, GitHub Actions                                                         | Built-in Node, `.github/workflows/*.yml`                   | 45 unit test (`npm test` / `node --test`), cek sintaks, CD Cloud Run |
+| Testing & CI/CD  | `node:test`, GitHub Actions                                                         | Built-in Node, `.github/workflows/*.yml`                   | 55 unit test (`npm test` / `node --test`), cek sintaks, CD Cloud Run |
 
 ---
 
@@ -183,7 +215,7 @@ flowchart LR
 | [.env.example](.env.example)                       | File      | Template variabel environment lokal & Google Cloud                                                                                       |
 | [.github/workflows/](.github/workflows/)           | Direktori | Workflow GitHub Actions CI ([ci.yml](.github/workflows/ci.yml): `node --check` + `npm test`) & CD ([cd.yml](.github/workflows/cd.yml))   |
 | [db/schema.sql](db/schema.sql)                     | File      | Skema dasar DDL PostgreSQL idempoten + seed 9 fasilitas awal                                                                             |
-| [db/migrations/](db/migrations/)                   | Direktori | Migrasi SQL aditif & idempoten (`001_group2_available_from_faq_profile.sql`, `002_group3_summary_and_tracking.sql`)                      |
+| [db/migrations/](db/migrations/)                   | Direktori | Migrasi SQL aditif & idempoten (`001_group2_available_from_faq_profile.sql`, `002_group3_summary_and_tracking.sql`, `003_maintenance_logs.sql`) |
 | [scripts/create-admin.js](scripts/create-admin.js) | File      | Utilitas CLI untuk membuat/memperbarui akun admin (`bcrypt` cost 12)                                                                     |
 | [src/server.js](src/server.js)                     | File      | Entry point server HTTP (`0.0.0.0:PORT`) & _graceful shutdown_                                                                           |
 | [src/app.js](src/app.js)                           | File      | Perakitan aplikasi Express, middleware global, `/health`, `/uploads`, `/share`, dan mounting rute                                        |
@@ -192,7 +224,7 @@ flowchart LR
 | [src/errors.js](src/errors.js)                     | File      | Kelas `HttpError` untuk error HTTP terkontrol                                                                                            |
 | [src/rooms.js](src/rooms.js)                       | File      | Query `ROOM_SELECT` (agregasi JSON fasilitas & foto + `available_from`), `fileUrl()`, dan `mapRoom()`                                    |
 | [src/property.js](src/property.js)                 | File      | Helper `getProperty()`, `toPublicProperty()`, dan `buildWaUrl()`                                                                         |
-| [src/lib/](src/lib/)                               | Direktori | Logika domain & unit test (`aiClient`, `chatDynamic`, `chatHelpers`, `faq`, `indicators`, `indicatorsCsv`, `mostAsked`, `ownerSummary`, `shareMeta`, `trafficSource`, `upload`, `wibDate`) |
+| [src/lib/](src/lib/)                               | Direktori | Logika domain & unit test (`aiClient`, `chatDynamic`, `chatHelpers`, `faq`, `indicators`, `indicatorsCsv`, `maintenance`, `mostAsked`, `occupancyCycles`, `ownerSummary`, `promotionChannels`, `roomCompleteness`, `shareMeta`, `trafficSource`, `upload`, `wibDate`) |
 | [src/middleware/](src/middleware/)                 | Direktori | Cookie `admin_token` ([auth.js](src/middleware/auth.js)) dan handler error ([error.js](src/middleware/error.js))                         |
 | [src/routes/](src/routes/)                         | Direktori | Router Express: [public.js](src/routes/public.js), [auth.js](src/routes/auth.js), [admin.js](src/routes/admin.js), [share.js](src/routes/share.js) |
 
@@ -207,8 +239,8 @@ flowchart LR
 | Katalog, Populer & FAQ      | [src/routes/public.js](src/routes/public.js), [src/rooms.js](src/rooms.js), [src/lib/mostAsked.js](src/lib/mostAsked.js), [src/lib/faq.js](src/lib/faq.js), [src/lib/wibDate.js](src/lib/wibDate.js) | Katalog publik + `available_from`, peringkat klik WA 30 hari WIB, dan daftar FAQ terverifikasi aktif.                                      |
 | Chatbot Hybrid & Harga AI   | [src/routes/public.js](src/routes/public.js), [src/lib/aiClient.js](src/lib/aiClient.js), [src/lib/chatDynamic.js](src/lib/chatDynamic.js), [src/lib/chatHelpers.js](src/lib/chatHelpers.js) | Menggabungkan fakta kamar DB, guardrail, dan layanan AI FastAPI/Gradio + mencatat metadata chat anonim.                                    |
 | Pelacakan Trafik & Event    | [src/routes/public.js](src/routes/public.js), [src/lib/trafficSource.js](src/lib/trafficSource.js)                                            | `POST /api/events` (sumber promosi opsional, `is_demo` untuk admin) dan `POST /api/visits` (counter harian anonim).                        |
-| Ringkasan, Indikator & CSV  | [src/routes/admin.js](src/routes/admin.js), [src/lib/ownerSummary.js](src/lib/ownerSummary.js), [src/lib/indicators.js](src/lib/indicators.js), [src/lib/indicatorsCsv.js](src/lib/indicatorsCsv.js) | Ringkasan bulanan pemilik, indikator keterisian/trafik/chat 30 hari, serta ekspor CSV UTF-8 RFC 4180 tanpa PII.                            |
-| CRUD Kamar, FAQ & Properti  | [src/routes/admin.js](src/routes/admin.js), [src/property.js](src/property.js)                                                                | Transaksi kamar + `room_status_events` + `room_facilities`, manajemen FAQ 15 topik, dan profil properti lengkap (`official_data_from`).    |
+| Ringkasan, Indikator & Siklus | [src/routes/admin.js](src/routes/admin.js), [src/lib/ownerSummary.js](src/lib/ownerSummary.js), [src/lib/indicators.js](src/lib/indicators.js), [src/lib/promotionChannels.js](src/lib/promotionChannels.js), [src/lib/occupancyCycles.js](src/lib/occupancyCycles.js), [src/lib/indicatorsCsv.js](src/lib/indicatorsCsv.js) | Ringkasan bulanan pemilik, indikator keterisian/trafik/chat 30 hari & topik chat belum terjawab, perbandingan saluran 2×28 hari, siklus hunian per kamar, serta ekspor CSV UTF-8 RFC 4180 tanpa PII. |
+| Perawatan, Kamar, FAQ & Properti | [src/routes/admin.js](src/routes/admin.js), [src/lib/maintenance.js](src/lib/maintenance.js), [src/lib/roomCompleteness.js](src/lib/roomCompleteness.js), [src/property.js](src/property.js) | Catatan perawatan DB (`maintenance_logs`) anti-PII, transaksi kamar + `room_status_events` + soft aktif/nonaktif + kelengkapan data kamar, manajemen FAQ 15 topik, dan profil properti lengkap (`official_data_from`). |
 | Upload Foto & Open Graph    | [src/lib/upload.js](src/lib/upload.js), [src/routes/share.js](src/routes/share.js), [src/lib/shareMeta.js](src/lib/shareMeta.js)              | Validasi _magic bytes_, optimasi WebP via `sharp`, penyimpanan GCS/lokal, dan pratinjau OG + thumbnail.                                    |
 
 ---
@@ -283,25 +315,30 @@ _(Seluruh endpoint di bawah ini wajib autentikasi `requireAdmin`.)_
 
 | Method   | Path                                   | Request (Params / Query / Body)                                                                                                      | Response                                                                                                               | Handler                                    |
 | -------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| `GET`    | `/api/admin/summary`                   | —                                                                                                                                    | `200 { data, unconfirmed_rooms, overdue_available_rooms, wa_clicks_30d, faq_draft_count }`                             | [src/routes/admin.js](src/routes/admin.js) |
-| `GET`    | `/api/admin/owner-summary`             | Query: `bulan?` (`YYYY-MM`, default bulan berjalan WIB)                                                                              | `200 { data: OwnerSummary }` (kamar, perpindahan, kosong terlama, trafik, chat, saran, status uji coba/resmi)          | [src/routes/admin.js](src/routes/admin.js) |
-| `GET`    | `/api/admin/indicators`                | Query: `rumah?`, `ac?`, `periode?`                                                                                                   | `200 { data: { filter, occupancy, traffic, chat } }` (tren keterisian + trafik & chat 30 hari WIB)                     | [src/routes/admin.js](src/routes/admin.js) |
+| `GET`    | `/api/admin/summary`                   | —                                                                                                                                    | `200 { data, unconfirmed_rooms, overdue_available_rooms, wa_clicks_30d, faq_draft_count, maintenance_open_count, incomplete_rooms }` | [src/routes/admin.js](src/routes/admin.js) |
+| `GET`    | `/api/admin/owner-summary`             | Query: `bulan?` (`YYYY-MM`, default bulan berjalan WIB)                                                                              | `200 { data: OwnerSummary }` (kamar, perpindahan, kosong terlama, trafik, chat & topik belum terjawab, perawatan, saran, status uji coba/resmi) | [src/routes/admin.js](src/routes/admin.js) |
+| `GET`    | `/api/admin/indicators`                | Query: `rumah?`, `ac?`, `periode?`                                                                                                   | `200 { data: { filter, occupancy, traffic, chat, promotion_channels } }` (tren keterisian, trafik & chat 30 hari + topik belum terjawab, perbandingan saluran 2×28h) | [src/routes/admin.js](src/routes/admin.js) |
+| `GET`    | `/api/admin/indicators/occupancy-cycles` | —                                                                                                                                  | `200 { data: OccupancyCycles }` (siklus hunian per kamar, median kosong, kekosongan berjalan, perawatan berulang)      | [src/routes/admin.js](src/routes/admin.js) |
 | `GET`    | `/api/admin/indicators/export`         | Query wajib: `jenis=status\|harian`                                                                                                  | `200 text/csv; charset=utf-8` (unduhan file CSV RFC 4180 tanpa PII)                                                    | [src/routes/admin.js](src/routes/admin.js) |
 | `GET`    | `/api/admin/facilities`                | —                                                                                                                                    | `200 { data: Facility[] }`                                                                                             | [src/routes/admin.js](src/routes/admin.js) |
-| `GET`    | `/api/admin/rooms`                     | —                                                                                                                                    | `200 { data: AdminRoom[] }` (termasuk draft & `available_from`)                                                        | [src/routes/admin.js](src/routes/admin.js) |
+| `GET`    | `/api/admin/rooms`                     | —                                                                                                                                    | `200 { data: AdminRoom[] }` (termasuk draft, nonaktif, & `available_from`)                                             | [src/routes/admin.js](src/routes/admin.js) |
 | `POST`   | `/api/admin/rooms`                     | `{ code, room_type, house, price_monthly, has_ac?, size_m2?, description?, status?, available_from?, verification_status?, facility_ids? }` | `201 { data: AdminRoom }`; `422` duplikat kode / tanggal atau fasilitas tidak valid                                    | [src/routes/admin.js](src/routes/admin.js) |
 | `PUT`    | `/api/admin/rooms/:id`                 | Param `id`; body parsial field kamar (min. 1 field, termasuk `available_from`)                                                       | `200 { data: AdminRoom }` + pencatatan perubahan ke `room_status_events`                                               | [src/routes/admin.js](src/routes/admin.js) |
 | `DELETE` | `/api/admin/rooms/:id`                 | Param `id`                                                                                                                           | `200 { ok: true }` (menghapus kamar & file foto)                                                                       | [src/routes/admin.js](src/routes/admin.js) |
+| `PATCH`  | `/api/admin/rooms/:id/active`          | Param `id`; `{ is_active: boolean }`                                                                                                 | `200 { data: AdminRoom }` (soft aktif/nonaktif kamar + pencatatan `room_status_events`)                                | [src/routes/admin.js](src/routes/admin.js) |
 | `PATCH`  | `/api/admin/rooms/:id/status`          | Param `id`; `{ status: 'available'\|'occupied'\|'unconfirmed', available_from? }`                                                    | `200 { data: AdminRoom }` + pencatatan `room_status_events`                                                            | [src/routes/admin.js](src/routes/admin.js) |
 | `POST`   | `/api/admin/rooms/:id/photos`          | Multipart `photos` (1–10 gambar, maks 5 MB, JPG/PNG/WEBP → otomatis WebP)                                                            | `201 { data: [{ id, url, is_cover, sort_order }] }`                                                                    | [src/routes/admin.js](src/routes/admin.js) |
 | `PATCH`  | `/api/admin/rooms/:id/photos/:photoId` | `{ is_cover?: true, sort_order?: int }` (min. 1 field)                                                                               | `200 { data: AdminRoom }`                                                                                              | [src/routes/admin.js](src/routes/admin.js) |
 | `DELETE` | `/api/admin/rooms/:id/photos/:photoId` | Params `id`, `photoId`                                                                                                               | `200 { data: AdminRoom }` (otomatis mempromosikan cover baru jika cover dihapus)                                       | [src/routes/admin.js](src/routes/admin.js) |
 | `GET`    | `/api/admin/property`                  | —                                                                                                                                    | `200 { data: FullProperty \| null }`                                                                                   | [src/routes/admin.js](src/routes/admin.js) |
-| `PUT`    | `/api/admin/property`                  | `{ name, address, maps_url?, latitude?, longitude?, whatsapp_number?, wa_message_template?, gender?, electricity_included?, shared_facilities?, official_data_from? }` | `200 { data: FullProperty }` (upsert singleton `id = 1`)                                                               | [src/routes/admin.js](src/routes/admin.js) |
+| `PUT`    | `/api/admin/property`                  | `{ name, address, maps_url?, latitude?, longitude?, whatsapp_number?, wa_message_template?, gender?, electricity_included?, shared_facilities?, official_data_from? }` | `200 { data: FullProperty }` (upsert singleton `id = 1`; menolak `official_data_from` masa depan WIB)                  | [src/routes/admin.js](src/routes/admin.js) |
 | `GET`    | `/api/admin/faqs`                      | —                                                                                                                                    | `200 { data: AdminFaq[] }` (semua entri termasuk draft & nonaktif)                                                     | [src/routes/admin.js](src/routes/admin.js) |
 | `POST`   | `/api/admin/faqs`                      | `{ topic, question, answer, status?, active?, source_note? }`                                                                        | `201 { data: AdminFaq }` (default `status: 'draft'`, `active: true`)                                                   | [src/routes/admin.js](src/routes/admin.js) |
 | `PUT`    | `/api/admin/faqs/:id`                  | Param `id`; body parsial entri FAQ                                                                                                   | `200 { data: AdminFaq }`                                                                                               | [src/routes/admin.js](src/routes/admin.js) |
 | `PATCH`  | `/api/admin/faqs/:id/status`           | Param `id`; `{ status?: 'draft'\|'verified', active?: boolean }`                                                                     | `200 { data: AdminFaq }`                                                                                               | [src/routes/admin.js](src/routes/admin.js) |
+| `GET`    | `/api/admin/maintenance`               | Query: `status?`, `lokasi?`                                                                                                          | `200 { data: MaintenanceLog[], summary, locations }` (catatan perawatan DB beserta ringkasan status)                   | [src/routes/admin.js](src/routes/admin.js) |
+| `POST`   | `/api/admin/maintenance`               | `{ location, category, note, reported_day }` (anti-PII, maks 200 karakter, tanpa biaya)                                              | `201 { data: MaintenanceLog }`; `422` bila mengandung kontak pribadi / lokasi tak dikenal / tanggal masa depan         | [src/routes/admin.js](src/routes/admin.js) |
+| `PATCH`  | `/api/admin/maintenance/:id/status`    | Param `id`; `{ status: 'reported'\|'in_progress'\|'done', done_day? }`                                                               | `200 { data: MaintenanceLog }` (`done_day` wajib saat `done`, otomatis kosong saat belum selesai)                      | [src/routes/admin.js](src/routes/admin.js) |
 
 ---
 
@@ -322,8 +359,9 @@ fasilitas awal), lalu diperluas secara inkremental melalui berkas migrasi di
 
 | Berkas Migrasi                                                                                       | Terkait PR | Perubahan Skema (Aditif & Idempoten)                                                                                                                       |
 | ---------------------------------------------------------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [001_group2_available_from_faq_profile.sql](db/migrations/001_group2_available_from_faq_profile.sql) | PR `#4`    | Kolom `rooms.available_from`, indeks `room_events_wa_click_30d_idx`, tabel `faq_entries`, kolom `property_settings` (`gender`, `electricity_included`, `shared_facilities`) |
+| [001_group2_available_from_faq_profile.sql](db/migrations/001_group2_available_from_faq_profile.sql) | PR `#4`      | Kolom `rooms.available_from`, indeks `room_events_wa_click_30d_idx`, tabel `faq_entries`, kolom `property_settings` (`gender`, `electricity_included`, `shared_facilities`) |
 | [002_group3_summary_and_tracking.sql](db/migrations/002_group3_summary_and_tracking.sql)             | PR `#5`–`#6` | Kolom `property_settings.official_data_from`, tabel `room_status_events`, kolom `room_events.source`, tabel `catalog_daily_metrics`, tabel `chat_events`   |
+| [003_maintenance_logs.sql](db/migrations/003_maintenance_logs.sql)                                   | PR `#10`     | Tabel `maintenance_logs` (catatan perawatan kamar & area bersama tanpa PII/biaya + constraint `done_day`) dan indeks `idx_maintenance_logs_status_day`, `idx_maintenance_logs_location_day` |
 
 ```mermaid
 erDiagram
@@ -395,6 +433,15 @@ erDiagram
     text status
     boolean active
   }
+  maintenance_logs {
+    int id PK
+    text location
+    text category
+    text note
+    date reported_day
+    text status
+    date done_day
+  }
   admins {
     int id PK
     text email UK
@@ -420,6 +467,9 @@ erDiagram
     `topic`, `id`).
   - `room_status_events_room_time_idx` & `room_status_events_time_idx`: indeks
     riwayat status kamar.
+  - `idx_maintenance_logs_status_day`, `idx_maintenance_logs_location_day` &
+    `maintenance_logs_done_day_chk`: indeks dan validasi status/tanggal selesai
+    catatan perawatan.
   - `property_settings`: singleton dengan
     `id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1)`.
 
@@ -468,6 +518,7 @@ npm run db:schema
 # 4. Jalankan seluruh migrasi tambahan secara berurutan
 psql "$DATABASE_URL" -f db/migrations/001_group2_available_from_faq_profile.sql
 psql "$DATABASE_URL" -f db/migrations/002_group3_summary_and_tracking.sql
+psql "$DATABASE_URL" -f db/migrations/003_maintenance_logs.sql
 
 # 5. Buat atau perbarui akun admin (password minimal 8 karakter)
 npm run admin:create -- admin@example.com PasswordMinimal8Karakter
@@ -484,7 +535,7 @@ npm run dev
 # Mode produksi
 npm start
 
-# Menjalankan seluruh unit test (45 test dengan Node built-in test runner)
+# Menjalankan seluruh unit test (55 test dengan Node built-in test runner)
 # Pastikan .env tersedia, atau isi JWT_SECRET & DATABASE_URL sementara di shell
 npm test
 
@@ -527,11 +578,10 @@ setiap push dan pull request ke `main` otomatis menjalankan:
    otomatis oleh CI/CD. Selalu jalankan migrasi ke database target sebelum
    merge PR backend yang membutuhkannya.
 2. **Endpoint yang Belum Tersedia:**
-   - `rooms.is_active` belum dapat diubah lewat API
-     (`POST`/`PUT /api/admin/rooms` belum memasukkan `is_active` ke daftar kolom
-     yang diizinkan).
    - Belum ada endpoint `/api/admin/users` (yang direferensikan oleh helper di
      `kost-umik-susi-fe/src/api/auth.js`).
+   - _(Status `rooms.is_active` sudah dapat diubah melalui
+     `PATCH /api/admin/rooms/:id/active` sejak PR `#11`.)_
 3. **Catatan Teknis Operasional:**
    - `package.json` mencantumkan `"node": ">=22"`, sedangkan
      [Dockerfile](Dockerfile) dan CI memakai Node `26`.
