@@ -11,6 +11,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
+    "test": "node --test",
     "db:schema": "psql \"$DATABASE_URL\" -f db/schema.sql",
     "admin:create": "node scripts/create-admin.js"
   },
