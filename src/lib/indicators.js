@@ -365,15 +365,40 @@ export function summarizeChat30d(chatEvents, period) {
   let answeredCount = 0;
   let fallbackCount = 0;
   const intentCounts = new Map();
+  const unansweredByIntent = new Map();
 
   for (const ev of chatEvents || []) {
-    if (ev.is_fallback || ev.source_type === 'fallback') {
-      fallbackCount += 1;
-    } else {
-      answeredCount += 1;
-    }
     const intentKey = ev.intent && String(ev.intent).trim() ? String(ev.intent).trim() : 'lainnya';
     intentCounts.set(intentKey, (intentCounts.get(intentKey) || 0) + 1);
+
+    const isFallback = Boolean(ev.is_fallback || ev.source_type === 'fallback');
+    const isPartial = ev.source_type === 'partial';
+
+    if (isFallback) {
+      fallbackCount += 1;
+      const bucket = unansweredByIntent.get(intentKey) || {
+        no_info: 0,
+        partial: 0,
+        handed_off: 0,
+      };
+      if (intentKey === 'keluhan' || intentKey === 'di_luar_konteks') {
+        bucket.handed_off += 1;
+      } else {
+        bucket.no_info += 1;
+      }
+      unansweredByIntent.set(intentKey, bucket);
+    } else {
+      answeredCount += 1;
+      if (isPartial) {
+        const bucket = unansweredByIntent.get(intentKey) || {
+          no_info: 0,
+          partial: 0,
+          handed_off: 0,
+        };
+        bucket.partial += 1;
+        unansweredByIntent.set(intentKey, bucket);
+      }
+    }
   }
 
   const totalQuestions = answeredCount + fallbackCount;
@@ -385,6 +410,17 @@ export function summarizeChat30d(chatEvents, period) {
     }))
     .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.intent.localeCompare(b.intent)));
 
+  const unansweredTopics = [...unansweredByIntent.entries()]
+    .map(([intent, counts]) => ({
+      intent,
+      label: INTENT_LABELS[intent] || intent,
+      no_info: counts.no_info,
+      partial: counts.partial,
+      handed_off: counts.handed_off,
+      total: counts.no_info + counts.partial + counts.handed_off,
+    }))
+    .sort((a, b) => (b.total !== a.total ? b.total - a.total : a.intent.localeCompare(b.intent)));
+
   return {
     period,
     total_questions: totalQuestions,
@@ -393,5 +429,6 @@ export function summarizeChat30d(chatEvents, period) {
     answered_rate: totalQuestions > 0 ? answeredCount / totalQuestions : null,
     fallback_rate: totalQuestions > 0 ? fallbackCount / totalQuestions : null,
     by_intent: byIntent,
+    unanswered_topics: unansweredTopics,
   };
 }

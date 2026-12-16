@@ -21,6 +21,10 @@ import {
 } from '../lib/indicators.js';
 import { buildDailyRecapCsv, buildStatusHistoryCsv } from '../lib/indicatorsCsv.js';
 import { computeOccupancyCycles } from '../lib/occupancyCycles.js';
+import {
+  computePromotionChannelComparison,
+  evaluatePromotionChannelWindow,
+} from '../lib/promotionChannels.js';
 
 // Semua route di file ini sudah dilindungi requireAdmin di app.js
 
@@ -208,6 +212,7 @@ r.get('/indicators', async (req, res) => {
     { rows: visitMetricRows },
     { rows: waClickRows },
     { rows: chatEvents },
+    property,
   ] = await Promise.all([
     query(`
       SELECT id, code, room_type, house, has_ac, status,
@@ -246,7 +251,48 @@ r.get('/indicators', async (req, res) => {
        WHERE day_wib >= $1::date AND day_wib <= $2::date`,
       [win30.start, win30.end],
     ),
+    getProperty(),
   ]);
+
+  const channelWindow = evaluatePromotionChannelWindow(property?.official_data_from ?? null, now);
+  let promotionChannels;
+  if (channelWindow.state === 'ready') {
+    const startUtcIso = new Date(`${channelWindow.previous.start}T00:00:00+07:00`).toISOString();
+    const endExclusiveUtcIso = new Date(
+      Date.parse(`${channelWindow.latest.end}T00:00:00+07:00`) + 24 * 60 * 60 * 1000,
+    ).toISOString();
+    const [{ rows: channelVisitRows }, { rows: channelWaRows }] = await Promise.all([
+      query(
+        `SELECT to_char(day_wib, 'YYYY-MM-DD') AS day_wib, metric, count
+         FROM catalog_daily_metrics
+         WHERE day_wib >= $1::date AND day_wib <= $2::date
+           AND metric LIKE 'visit_src_%'`,
+        [channelWindow.previous.start, channelWindow.latest.end],
+      ),
+      query(
+        `SELECT to_char(e.created_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD') AS day_wib,
+                COALESCE(e.source, 'langsung') AS source,
+                COUNT(e.id)::int AS clicks
+         FROM room_events e
+         JOIN rooms r ON r.id = e.room_id
+         WHERE e.event_type = 'wa_click'
+           AND e.is_demo = false
+           AND e.created_at >= $1
+           AND e.created_at < $2
+           AND r.is_active = true
+           AND r.verification_status = 'verified'
+         GROUP BY 1, 2`,
+        [startUtcIso, endExclusiveUtcIso],
+      ),
+    ]);
+    promotionChannels = computePromotionChannelComparison({
+      windowInfo: channelWindow,
+      visitMetricRows: channelVisitRows,
+      waClickDailyRows: channelWaRows,
+    });
+  } else {
+    promotionChannels = computePromotionChannelComparison({ windowInfo: channelWindow });
+  }
 
   res.set('Cache-Control', 'no-store');
   res.json({
@@ -255,6 +301,7 @@ r.get('/indicators', async (req, res) => {
       occupancy: computeOccupancyIndicators(rooms, statusEvents, filter, now),
       traffic: summarizeTraffic30d(visitMetricRows, waClickRows, periodMeta),
       chat: summarizeChat30d(chatEvents, periodMeta),
+      promotion_channels: promotionChannels,
     },
   });
 });
@@ -790,6 +837,9 @@ r.put('/property', async (req, res) => {
     const parsed = parseIsoDate(b.official_data_from);
     if (!parsed) {
       throw new HttpError(422, 'Tanggal mulai data resmi harus berupa tanggal yang sah (YYYY-MM-DD).');
+    }
+    if (parsed.iso > wibToday()) {
+      throw new HttpError(422, 'Tanggal mulai data resmi tidak boleh melewati hari ini (WIB).');
     }
     officialDataFrom = parsed.iso;
   }
