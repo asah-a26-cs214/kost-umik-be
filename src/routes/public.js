@@ -41,6 +41,7 @@ import {
   CHAT_ANSWER_RETENTION_DAYS,
   buildChatAnswerRecord,
 } from '../lib/chatAnswers.js';
+import { filterRoomOnlyFacilities } from '../lib/sharedFacilities.js';
 
 const r = Router();
 
@@ -359,7 +360,7 @@ r.get('/internal/rooms', async (req, res) => {
     status: statusMap[row.status] || 'belum_terkonfirmasi',
     has_ac: Boolean(row.has_ac),
     price_monthly: row.price_monthly,
-    facilities: (row.facilities || []).map((f) => f.name),
+    facilities: filterRoomOnlyFacilities(row.facilities || []).map((f) => f.name),
     updated_at: row.updated_at,
     is_dummy: false,
   }));
@@ -497,13 +498,16 @@ r.post('/chat', limiter(20), async (req, res) => {
     }
 
     const isDynamicFallback = Boolean(dynamicResult.isFallbackTrouble);
-    return sendChatReply({
-      answer: cleanProductionReply(dynamicResult.answer),
-      intent: analysis.isCompare
+    const dynamicIntent = analysis.isSharedFacilityOnly
+      ? 'tanya_fasilitas'
+      : analysis.isCompare
         ? 'banding_kamar'
         : analysis.isRecommend
           ? 'rekomendasi_kamar'
-          : 'tanya_ketersediaan',
+          : 'tanya_ketersediaan';
+    return sendChatReply({
+      answer: cleanProductionReply(dynamicResult.answer),
+      intent: dynamicIntent,
       confidence: 0.95,
       fallback: isDynamicFallback,
       source_type: isDynamicFallback ? 'fallback' : 'dynamic_db',

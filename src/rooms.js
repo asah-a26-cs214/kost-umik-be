@@ -1,5 +1,6 @@
 import { config } from './config.js';
 import { effectivePublicAvailableFrom } from './lib/wibDate.js';
+import { filterRoomOnlyFacilities } from './lib/sharedFacilities.js';
 
 /**
  * Query dasar kamar lengkap dengan fasilitas dan foto (JSON agregat).
@@ -11,7 +12,7 @@ SELECT r.id, r.code, r.room_type, r.house, r.price_monthly, r.has_ac,
        to_char(r.available_from, 'YYYY-MM-DD') AS available_from,
        r.is_active, r.verification_status, r.updated_at,
        COALESCE((
-         SELECT json_agg(json_build_object('id', f.id, 'name', f.name, 'icon', f.icon)
+         SELECT json_agg(json_build_object('id', f.id, 'name', f.name, 'icon', f.icon, 'scope', f.scope)
                          ORDER BY f.name)
          FROM room_facilities rf
          JOIN facilities f ON f.id = rf.facility_id
@@ -51,7 +52,7 @@ export function mapRoom(row, { admin = false } = {}) {
       ? (row.available_from ?? null)
       : effectivePublicAvailableFrom(row.available_from, row.status),
     updated_at: row.updated_at,
-    facilities: row.facilities,
+    facilities: filterRoomOnlyFacilities(row.facilities),
     photos: row.photos.map((p) => ({
       id: p.id,
       url: fileUrl(p.storage_path),

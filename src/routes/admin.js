@@ -114,10 +114,20 @@ function mapDbError(err) {
 }
 
 async function syncFacilities(client, roomId, facilityIds) {
-  await client.query('DELETE FROM room_facilities WHERE room_id = $1', [roomId]);
+  // Pertahankan relasi fasilitas bersama (scope = 'shared') agar data lama tidak dihapus.
+  await client.query(
+    `DELETE FROM room_facilities
+     WHERE room_id = $1
+       AND facility_id IN (SELECT id FROM facilities WHERE scope = 'room')`,
+    [roomId],
+  );
   if (facilityIds.length) {
     await client.query(
-      'INSERT INTO room_facilities (room_id, facility_id) SELECT $1, UNNEST($2::int[])',
+      `INSERT INTO room_facilities (room_id, facility_id)
+       SELECT $1, f.id
+       FROM facilities f
+       WHERE f.id = ANY($2::int[]) AND f.scope = 'room'
+       ON CONFLICT (room_id, facility_id) DO NOTHING`,
       [roomId, facilityIds],
     );
   }
@@ -547,7 +557,12 @@ r.get('/summary', async (_req, res) => {
       `SELECT r.id, r.code, r.room_type, r.is_active, r.verification_status, r.data_source,
               r.size_m2, r.updated_at,
               (SELECT COUNT(*)::int FROM room_photos rp WHERE rp.room_id = r.id) AS photo_count,
-              (SELECT COUNT(*)::int FROM room_facilities rf WHERE rf.room_id = r.id) AS facility_count
+              (
+                SELECT COUNT(*)::int
+                FROM room_facilities rf
+                JOIN facilities f ON f.id = rf.facility_id
+                WHERE rf.room_id = r.id AND f.scope = 'room'
+              ) AS facility_count
        FROM rooms r
        WHERE r.is_active = true
        ORDER BY r.code ASC`,
@@ -584,9 +599,9 @@ r.get('/summary', async (_req, res) => {
   });
 });
 
-// GET /api/admin/facilities
+// GET /api/admin/facilities (hanya fasilitas kamar; fasilitas bersama dikelola di profil kost)
 r.get('/facilities', async (_req, res) => {
-  const { rows } = await query('SELECT id, name, icon FROM facilities ORDER BY name');
+  const { rows } = await query("SELECT id, name, icon FROM facilities WHERE scope = 'room' ORDER BY name");
   res.json({ data: rows });
 });
 

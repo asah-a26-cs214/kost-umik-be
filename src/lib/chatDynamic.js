@@ -1,4 +1,8 @@
 import { SURABAYA_SUBDISTRICTS } from './aiClient.js';
+import {
+  detectSharedFacilityQuery,
+  filterRoomOnlyFacilities,
+} from './sharedFacilities.js';
 
 const STATUS_LABELS = {
   available: 'Tersedia',
@@ -56,7 +60,7 @@ function normalizeText(value) {
 }
 
 function getRoomFacilityNames(room) {
-  return (room?.facilities || [])
+  return filterRoomOnlyFacilities(room?.facilities || [])
     .map((f) => (typeof f === 'string' ? f : f?.name))
     .filter(Boolean);
 }
@@ -292,7 +296,7 @@ function resolveFiltersFromHistory(cleanText, history = [], rooms = []) {
   return { wantsAc: null, wantsHouse: null, budgetMin: null, budgetMax: null };
 }
 
-export function analyzeDynamicQuery(message, rooms = [], _property = null, options = {}) {
+export function analyzeDynamicQuery(message, rooms = [], property = null, options = {}) {
   const { context = null, history = [] } = options || {};
   const clean = normalizeText(message);
 
@@ -362,15 +366,15 @@ export function analyzeDynamicQuery(message, rooms = [], _property = null, optio
       requestedFacilities.push(original);
     }
   }
-  // Alias umum fasilitas
+  // Alias umum fasilitas kamar (fasilitas bersama seperti WiFi/parkir/dapur ditangani terpisah di profil kost)
   if (/\b(km dalam|kamar mandi dalam|mandi dalam)\b/i.test(clean)) {
     const match = [...facilityMap.values()].find((n) => n.toLowerCase().includes('mandi dalam'));
     if (match && !requestedFacilities.includes(match)) requestedFacilities.push(match);
   }
-  if (/\b(wi-?fi|internet)\b/i.test(clean)) {
-    const match = [...facilityMap.values()].find((n) => n.toLowerCase().includes('wifi'));
-    if (match && !requestedFacilities.includes(match)) requestedFacilities.push(match);
-  }
+
+  const sharedFacilityQuery = detectSharedFacilityQuery(clean, property);
+  const hasSharedFacilityIntent =
+    sharedFacilityQuery.asksOverview || sharedFacilityQuery.asked.length > 0;
 
   const mentionedRegion = extractMentionedRegion(clean);
   const asksNonMaleGender = /\b(putri|cewek|perempuan|wanita|campur|pasutri)\b/i.test(clean);
@@ -445,26 +449,34 @@ export function analyzeDynamicQuery(message, rooms = [], _property = null, optio
     }
   }
 
+  const hasRoomCriteria =
+    roomCodes.length > 0 ||
+    isCompare ||
+    isRecommend ||
+    isCheapest ||
+    isMostExpensive ||
+    isAvailability ||
+    budgetMax !== null ||
+    budgetMin !== null ||
+    wantsAc !== null ||
+    wantsStatus !== null ||
+    wantsHouse !== null ||
+    requestedFacilities.length > 0 ||
+    mentionedRegion !== null;
+
+  const isSharedFacilityOnly = !isPurePolicyOrRule && hasSharedFacilityIntent && !hasRoomCriteria;
+
   const isDynamicIntent =
     !isPurePolicyOrRule &&
-    (roomCodes.length > 0 ||
-      isCompare ||
-      isRecommend ||
-      isCheapest ||
-      isMostExpensive ||
-      isAvailability ||
-      budgetMax !== null ||
-      budgetMin !== null ||
-      wantsAc !== null ||
-      wantsStatus !== null ||
-      wantsHouse !== null ||
-      requestedFacilities.length > 0 ||
-      mentionedRegion !== null ||
+    (hasRoomCriteria ||
+      hasSharedFacilityIntent ||
       (isPriceOrFacility && /\b(kamar|tipe|rumah|berapa|murah|mahal|termurah|termahal)\b/i.test(clean)) ||
       (isRegionSearch && /\b(cari|ada|daerah|wilayah|kecamatan|di )\b/i.test(clean)));
 
   return {
     isDynamicIntent,
+    isSharedFacilityOnly,
+    sharedFacilityQuery,
     roomCodes,
     isCompare,
     isRecommend,
@@ -589,6 +601,66 @@ function buildRecommendationAnswer(analysis, rooms) {
   };
 }
 
+function buildSharedFacilityAnswer(sharedFacilityQuery, propertyName) {
+  const { asksOverview, asked, sharedList } = sharedFacilityQuery || {
+    asksOverview: false,
+    asked: [],
+    sharedList: [],
+  };
+
+  if (asked.length > 0) {
+    const available = asked.filter((item) => item.availableInProperty);
+    const missing = asked.filter((item) => !item.availableInProperty);
+    const parts = [];
+
+    if (available.length > 0) {
+      const labels = available.map((item) => `**${item.label}**`).join(', ');
+      parts.push(
+        `Ya, ${labels} tersedia sebagai **fasilitas bersama untuk semua penghuni** di **${propertyName}** (berlaku untuk seluruh kamar).`,
+      );
+    }
+    if (missing.length > 0) {
+      const labels = missing.map((item) => `**${item.label}**`).join(', ');
+      parts.push(
+        `Untuk ${labels}, belum tercatat pada daftar fasilitas bersama di profil **${propertyName}**. Silakan konfirmasi langsung ke pengelola.`,
+      );
+    }
+    if (sharedList.length > 0 && (missing.length > 0 || sharedList.length > available.length)) {
+      parts.push(`Fasilitas bersama yang tercatat untuk semua penghuni: ${sharedList.join(', ')}.`);
+    }
+    return parts.join('\n\n');
+  }
+
+  if (asksOverview) {
+    if (sharedList.length > 0) {
+      return [
+        `Fasilitas bersama untuk **semua penghuni** di **${propertyName}** (berlaku untuk seluruh kamar):`,
+        ...sharedList.map((item) => `- ${item}`),
+      ].join('\n');
+    }
+    return `Daftar fasilitas bersama di profil **${propertyName}** belum dicatat. Silakan tanyakan langsung ke pengelola lewat WhatsApp.`;
+  }
+
+  return '';
+}
+
+function buildSharedFacilityFootnote(sharedFacilityQuery, propertyName) {
+  const asked = sharedFacilityQuery?.asked || [];
+  if (asked.length === 0) return '';
+  const available = asked.filter((item) => item.availableInProperty);
+  const missing = asked.filter((item) => !item.availableInProperty);
+  const notes = [];
+  if (available.length > 0) {
+    const labels = available.map((item) => `**${item.label}**`).join(', ');
+    notes.push(`${labels} adalah fasilitas bersama untuk semua penghuni di **${propertyName}**.`);
+  }
+  if (missing.length > 0) {
+    const labels = missing.map((item) => `**${item.label}**`).join(', ');
+    notes.push(`${labels} belum tercatat pada daftar fasilitas bersama di profil kost.`);
+  }
+  return notes.length > 0 ? `\n\n**Catatan fasilitas bersama:** ${notes.join(' ')}` : '';
+}
+
 export function buildDynamicAnswer(analysis, rooms = [], property = null, waUrl = null) {
   if (!analysis.isDynamicIntent) {
     return { handled: false, answer: '', matchedRooms: [], sources: [], isFallbackTrouble: false };
@@ -606,6 +678,21 @@ export function buildDynamicAnswer(analysis, rooms = [], property = null, waUrl 
   const genderNote = analysis.asksNonMaleGender
     ? `**Catatan:** **${propertyName}** adalah **kost khusus putra** (tidak tersedia untuk putri/campur).\n\n`
     : '';
+  const sharedFootnote = buildSharedFacilityFootnote(analysis.sharedFacilityQuery, propertyName);
+
+  // 0. Pertanyaan fasilitas bersama saja -> jawab sebagai fasilitas untuk semua penghuni, tanpa daftar kode kamar
+  if (analysis.isSharedFacilityOnly) {
+    const sharedAnswer = buildSharedFacilityAnswer(analysis.sharedFacilityQuery, propertyName);
+    if (sharedAnswer) {
+      return {
+        handled: true,
+        answer: `${genderNote}${sharedAnswer}`,
+        matchedRooms: [],
+        sources: [dbSource],
+        isFallbackTrouble: false,
+      };
+    }
+  }
 
   // 1. Cek pencarian wilayah luar alamat kost di database
   if (analysis.mentionedRegion) {
@@ -734,7 +821,7 @@ export function buildDynamicAnswer(analysis, rooms = [], property = null, waUrl 
     const extra = matched.length > shown.length ? `\n_(Menampilkan ${shown.length} dari ${matched.length} kamar yang cocok.)_` : '';
     return {
       handled: true,
-      answer: `${genderNote}Ditemukan **${matched.length} kamar** di **${propertyName}** yang sesuai kriteria:\n${shown.map(formatRoomLine).join('\n')}${extra}`,
+      answer: `${genderNote}Ditemukan **${matched.length} kamar** di **${propertyName}** yang sesuai kriteria:\n${shown.map(formatRoomLine).join('\n')}${extra}${sharedFootnote}`,
       matchedRooms: shown.map(toRoomSummary),
       sources: [dbSource],
       isFallbackTrouble: false,
