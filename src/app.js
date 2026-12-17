@@ -12,6 +12,7 @@ import publicRouter from './routes/public.js';
 import authRouter from './routes/auth.js';
 import adminRouter from './routes/admin.js';
 import shareRouter from './routes/share.js';
+import sitemapRouter from './routes/sitemap.js';
 
 export const app = express();
 
@@ -43,6 +44,7 @@ if (!config.gcsBucketName) {
   );
 }
 
+app.use('/sitemap.xml', sitemapRouter);
 app.use('/share', shareRouter);
 app.use('/api', publicRouter);
 app.use('/api/auth', authRouter);
