@@ -58,9 +58,13 @@ test('resolveRequestWebBaseUrl memakai x-forwarded-host valid dan fallback bila 
   );
 });
 
-test('buildWaMessage halaman kamar sesuai template acuan tanpa emoji dan tanpa harga', () => {
+test('buildWaMessage halaman kamar selalu memakai template acuan walau wa_message_template lama terisi', () => {
   const text = buildWaMessage(
-    { name: 'Kost Umik Susi', whatsapp_number: '6281310892977', wa_message_template: null },
+    {
+      name: 'Kost Umik Susi',
+      whatsapp_number: '6281310892977',
+      wa_message_template: 'Halo pengelola 👋 kamar {kode} ({tipe}) harga {harga}',
+    },
     { code: 'A-1', room_type: 'AC', house: 'depan', price_monthly: 1000000 },
     { webBaseUrl: 'https://kostumiksusi.live' },
   );
