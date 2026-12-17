@@ -13,6 +13,7 @@
     "dev": "node --watch src/server.js",
     "test": "node --test",
     "db:schema": "psql \"$DATABASE_URL\" -f db/schema.sql",
+    "db:status": "node scripts/check-migrations.js",
     "admin:create": "node scripts/create-admin.js"
   },
   "dependencies": {
