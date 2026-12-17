@@ -35,19 +35,6 @@ export function buildRoomDetailUrl(code, webBaseUrl = config.publicWebUrl) {
   return `${base}/kamar/${encodeURIComponent(code)}`;
 }
 
-function formatPriceMonthly(price) {
-  if (!Number.isFinite(Number(price))) return '-';
-  return `Rp${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(Number(price))} / bulan`;
-}
-
-function formatHouseSuffix(house) {
-  if (!house) return '';
-  const clean = String(house).trim();
-  if (!clean) return '';
-  const capitalized = clean.charAt(0).toUpperCase() + clean.slice(1);
-  return ` (Bangunan ${capitalized})`;
-}
-
 /**
  * Membentuk teks pesan WhatsApp yang singkat dan jelas sesuai katalog publik:
  * - Tautan umum: "Halo, saya ingin bertanya tentang kamar di {kost}."
@@ -60,34 +47,10 @@ export function buildWaMessage(property, room = null, { webBaseUrl = config.publ
 
   const roomUrl = buildRoomDetailUrl(room.code, webBaseUrl);
   const roomType = String(room.room_type || '').trim();
-  const rawTemplate = (property?.wa_message_template || '').trim();
-  const hasRoomPlaceholders = /\{(kode|code|tipe|room_type)\}/i.test(rawTemplate);
+  const typePart = roomType ? ` (${roomType})` : '';
+  const text = `Halo, saya ingin bertanya tentang kamar ${room.code}${typePart} di ${propertyName}. Apakah kamar ini masih tersedia?`;
 
-  let text;
-  if (hasRoomPlaceholders) {
-    const priceText = formatPriceMonthly(room.price_monthly);
-    const houseSuffix = formatHouseSuffix(room.house);
-    text = rawTemplate
-      .replaceAll('{kode}', room.code)
-      .replaceAll('{code}', room.code)
-      .replaceAll('{tipe}', roomType)
-      .replaceAll('{room_type}', roomType)
-      .replaceAll('{bangunan}', houseSuffix)
-      .replaceAll('{harga}', priceText)
-      .replaceAll('{kost}', propertyName)
-      .replaceAll('{nama_kost}', propertyName)
-      .replaceAll('{url}', roomUrl)
-      .trim();
-  } else {
-    const typePart = roomType ? ` (${roomType})` : '';
-    text = `Halo, saya ingin bertanya tentang kamar ${room.code}${typePart} di ${propertyName}. Apakah kamar ini masih tersedia?`;
-  }
-
-  if (roomUrl && !text.includes(roomUrl)) {
-    text = `${text}\n${roomUrl}`;
-  }
-
-  return text;
+  return roomUrl ? `${text}\n${roomUrl}` : text;
 }
 
 /** Tautan wa.me dengan pesan template yang memuat kode, tipe kamar, dan URL detail (FR-04). */
