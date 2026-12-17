@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { resolveDefaultPublicWebUrl } from './lib/publicWebUrl.js';
 
 if (!process.env.JWT_SECRET) {
   throw new Error('Environment variable JWT_SECRET belum diisi (lihat .env.example)');
@@ -23,10 +24,7 @@ const rawOrigins = (process.env.CORS_ORIGIN ?? 'http://localhost:5173')
   .map((o) => o.trim())
   .filter(Boolean);
 
-const defaultPublicWebUrl =
-  rawOrigins.find((o) => /^https?:\/\//i.test(o) && !/localhost|127\.0\.0\.1/i.test(o)) ||
-  rawOrigins[0] ||
-  'https://kost-umik-web-occyelso6q-et.a.run.app';
+const defaultPublicWebUrl = resolveDefaultPublicWebUrl(rawOrigins);
 
 export const config = {
   port: Number(process.env.PORT ?? 3000),

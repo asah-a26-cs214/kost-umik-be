@@ -6,6 +6,7 @@ import { query } from '../db.js';
 import { config } from '../config.js';
 import { ROOM_SELECT, mapRoom } from '../rooms.js';
 import { getProperty } from '../property.js';
+import { resolveRequestWebBaseUrl } from '../lib/publicWebUrl.js';
 import {
   getRoomCoverUrl,
   buildRoomShareMeta,
@@ -18,12 +19,7 @@ const PUBLIC_WHERE = "r.is_active = true AND r.verification_status = 'verified'"
 const IMAGE_FETCH_TIMEOUT_MS = 8000;
 
 function resolveWebBaseUrl(req) {
-  const forwardedHost = req.get('x-forwarded-host');
-  if (forwardedHost && /^[A-Za-z0-9.-]+(:\d+)?$/.test(forwardedHost)) {
-    const proto = req.get('x-forwarded-proto') === 'http' ? 'http' : 'https';
-    return `${proto}://${forwardedHost}`;
-  }
-  return config.publicWebUrl;
+  return resolveRequestWebBaseUrl(req, config.publicWebUrl);
 }
 
 async function loadImageBuffer(imageUrl) {

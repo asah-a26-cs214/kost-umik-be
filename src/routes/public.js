@@ -7,6 +7,7 @@ import { HttpError } from '../errors.js';
 import { ROOM_SELECT, mapRoom } from '../rooms.js';
 import { optionalAdmin } from '../middleware/auth.js';
 import { getProperty, toPublicProperty, buildWaUrl } from '../property.js';
+import { resolveRequestWebBaseUrl } from '../lib/publicWebUrl.js';
 import {
   callAiChat,
   getAiPriceOptions,
@@ -182,7 +183,8 @@ r.get('/rooms/:code', async (req, res) => {
 
   const property = await getProperty();
   const room = mapRoom(rows[0]);
-  room.whatsapp_url = buildWaUrl(property, room);
+  const webBaseUrl = resolveRequestWebBaseUrl(req, config.publicWebUrl);
+  room.whatsapp_url = buildWaUrl(property, room, { webBaseUrl });
 
   res.json({ data: room });
 });
