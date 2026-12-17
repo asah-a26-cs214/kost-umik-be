@@ -80,10 +80,10 @@ WITH seed_rows (topic, question, answer, status, active, source_note) AS (
     (
       'pembayaran',
       'Apakah ada DP atau deposit (uang jaminan)?',
-      'Tidak ada uang muka (DP) maupun deposit atau uang jaminan.',
+      'Tidak ada uang muka (DP).',
       'draft',
       true,
-      'Seed draf dari KB chatbot (static_faq.json, kb-faq-09, 2026-12-08)'
+      'Seed draf dari KB chatbot (static_faq.json, kb-faq-09, 2026-12-08; koreksi wawancara: tanpa klaim deposit)'
     ),
     (
       'pembayaran',
