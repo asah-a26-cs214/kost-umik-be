@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   buildPublicSharedFacilityList,
   detectSharedFacilityQuery,
@@ -7,6 +10,8 @@ import {
   isSharedFacility,
   isSharedFacilityName,
 } from './sharedFacilities.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 test('isSharedFacilityName distinguishes shared facilities from room-only facilities', () => {
   for (const shared of [
@@ -86,4 +91,14 @@ test('detectSharedFacilityQuery matches property shared facilities and unknown i
 
   const overviewQ = detectSharedFacilityQuery('fasilitas bersama apa saja?', property);
   assert.equal(overviewQ.asksOverview, true);
+});
+
+test('migration 005_shared_facilities_scope.sql is transactional, additive, and non-destructive', () => {
+  const sqlPath = path.resolve(__dirname, '../../db/migrations/005_shared_facilities_scope.sql');
+  const sql = fs.readFileSync(sqlPath, 'utf8');
+  assert.match(sql, /\bBEGIN;/);
+  assert.match(sql, /\bCOMMIT;/);
+  assert.doesNotMatch(sql, /\b(DELETE\s+FROM|DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE)\b/i);
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'room'/i);
+  assert.match(sql, /ARRAY\['Dapur bersama', 'Parkir motor', 'WiFi'\]::text\[\]/);
 });

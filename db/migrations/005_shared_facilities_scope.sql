@@ -6,6 +6,9 @@
 --
 -- CATATAN: Berkas ini bersifat aditif, idempoten, dan TIDAK menghapus baris di facilities maupun room_facilities.
 -- Wajib dijalankan manual ke database produksi SEBELUM merge PR backend yang memakai kolom facilities.scope.
+-- Kolom property_settings.shared_facilities bertipe TEXT[] (migrasi 001).
+
+BEGIN;
 
 ALTER TABLE facilities
   ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'room'
@@ -53,3 +56,5 @@ SET shared_facilities = COALESCE(
     updated_at = now()
 WHERE id = 1
   AND COALESCE(cardinality(shared_facilities), 0) = 0;
+
+COMMIT;
