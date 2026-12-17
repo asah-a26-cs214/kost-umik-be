@@ -8,6 +8,8 @@ const SAMPLE_PROPERTY = {
   latitude: -7.326,
   longitude: 112.79,
   whatsapp_number: '6281310892977',
+  electricity_included: 'termasuk',
+  shared_facilities: ['Dapur bersama', 'Parkir motor', 'WiFi'],
 };
 
 const SAMPLE_ROOMS = [
@@ -169,4 +171,63 @@ test('buildDynamicAnswer normalizes contradictory Non AC room_type when room has
   const res = buildDynamicAnswer(analysis, contradictoryRooms, SAMPLE_PROPERTY, null);
   assert.doesNotMatch(res.answer, /\(Non AC,/i);
   assert.match(res.answer, /\(Kamar AC,/i);
+});
+
+test('buildDynamicAnswer answers shared facilities for all residents without listing room codes', () => {
+  const wifiAnalysis = analyzeDynamicQuery('Apakah ada WiFi?', SAMPLE_ROOMS, SAMPLE_PROPERTY);
+  assert.equal(wifiAnalysis.isDynamicIntent, true);
+  assert.equal(wifiAnalysis.isSharedFacilityOnly, true);
+  const wifiRes = buildDynamicAnswer(wifiAnalysis, SAMPLE_ROOMS, SAMPLE_PROPERTY, null);
+  assert.equal(wifiRes.handled, true);
+  assert.deepEqual(wifiRes.matchedRooms, []);
+  assert.match(wifiRes.answer, /fasilitas bersama untuk semua penghuni/i);
+  assert.doesNotMatch(wifiRes.answer, /\b(A1|A2|B1)\b/);
+
+  const overviewAnalysis = analyzeDynamicQuery('Fasilitas bersama apa saja?', SAMPLE_ROOMS, SAMPLE_PROPERTY);
+  assert.equal(overviewAnalysis.isSharedFacilityOnly, true);
+  const overviewRes = buildDynamicAnswer(overviewAnalysis, SAMPLE_ROOMS, SAMPLE_PROPERTY, null);
+  assert.deepEqual(overviewRes.matchedRooms, []);
+  assert.match(overviewRes.answer, /Dapur bersama/);
+  assert.match(overviewRes.answer, /Parkir motor/);
+  assert.match(overviewRes.answer, /WiFi/);
+  assert.doesNotMatch(overviewRes.answer, /\b(A1|A2|B1)\b/);
+});
+
+test('buildDynamicAnswer never lists shared facilities per room and adds single footnote on combined query', () => {
+  const roomsWithLegacyShared = [
+    {
+      code: 'C-06',
+      room_type: 'Kamar AC',
+      house: 'depan',
+      price_monthly: 850000,
+      has_ac: true,
+      size_m2: 9,
+      status: 'available',
+      facilities: [
+        { name: 'AC' },
+        { name: 'Kasur' },
+        { name: 'WiFi' },
+        { name: 'Dapur bersama' },
+        { name: 'Parkir motor' },
+        { name: 'Listrik' },
+      ],
+    },
+  ];
+
+  const detailAnalysis = analyzeDynamicQuery('Cek kamar C-06', roomsWithLegacyShared, SAMPLE_PROPERTY);
+  const detailRes = buildDynamicAnswer(detailAnalysis, roomsWithLegacyShared, SAMPLE_PROPERTY, null);
+  assert.match(detailRes.answer, /Fasilitas: AC, Kasur\./);
+  assert.doesNotMatch(detailRes.answer, /WiFi|Dapur bersama|Parkir motor|Listrik/i);
+  assert.deepEqual(detailRes.matchedRooms[0].facilities, ['AC', 'Kasur']);
+
+  const combinedAnalysis = analyzeDynamicQuery(
+    'Cari kamar AC yang ada WiFi',
+    roomsWithLegacyShared,
+    SAMPLE_PROPERTY,
+  );
+  assert.equal(combinedAnalysis.isSharedFacilityOnly, false);
+  const combinedRes = buildDynamicAnswer(combinedAnalysis, roomsWithLegacyShared, SAMPLE_PROPERTY, null);
+  assert.equal(combinedRes.matchedRooms.length, 1);
+  assert.match(combinedRes.answer, /Fasilitas: AC, Kasur\./);
+  assert.match(combinedRes.answer, /Catatan fasilitas bersama/i);
 });
