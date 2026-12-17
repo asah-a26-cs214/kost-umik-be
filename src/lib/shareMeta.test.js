@@ -33,32 +33,50 @@ test('buildRoomShareMeta menyusun judul, deskripsi harga/fasilitas, dan og:image
     'Rp600.000 per bulan. Tipe Non AC, rumah depan, tanpa AC. Fasilitas: Kasur, Lemari.',
   );
   assert.equal(meta.imageUrl, 'https://kost-umik-web.example.com/share/kamar/B-16/image');
-  assert.equal(meta.imageWidth, 800);
-  assert.equal(meta.imageHeight, 600);
+  assert.equal(meta.imageWidth, 1200);
+  assert.equal(meta.imageHeight, 630);
 });
 
-test('renderShareHtml melakukan escape HTML dan menyertakan meta lengkap og:image untuk WhatsApp', () => {
+test('renderShareHtml melakukan escape HTML, menyertakan og:image, JSON-LD, dan mendukung noindex', () => {
   const html = renderShareHtml({
     siteName: 'Kost Umik Susi',
     title: 'Kamar <D-01> & "AC"',
     description: 'Rp1.000.000 per bulan.',
     imageUrl: 'https://kost-umik-web.example.com/share/kamar/D-01/image',
     imageType: 'image/jpeg',
-    imageWidth: 800,
-    imageHeight: 600,
+    imageWidth: 1200,
+    imageHeight: 630,
     canonicalUrl: 'https://kost-umik-web.example.com/kamar/D-01',
+    jsonLd: { '@context': 'https://schema.org', '@type': ['Product', 'Room'], name: 'Kamar D-01 </script>' },
+    jsonLdTestId: 'room-json-ld',
   });
 
   assert.match(html, /og:title" content="Kamar &lt;D-01&gt; &amp; &quot;AC&quot;"/);
   assert.match(html, /og:image" content="https:\/\/kost-umik-web\.example\.com\/share\/kamar\/D-01\/image"/);
   assert.match(html, /og:image:secure_url" content="https:\/\/kost-umik-web\.example\.com\/share\/kamar\/D-01\/image"/);
-  assert.match(html, /og:image:width" content="800"/);
-  assert.match(html, /og:image:height" content="600"/);
+  assert.match(html, /og:image:width" content="1200"/);
+  assert.match(html, /og:image:height" content="630"/);
   assert.match(html, /rel="image_src"/);
   assert.match(html, /twitter:card" content="summary_large_image"/);
+  assert.match(html, /<script type="application\/ld\+json" data-testid="room-json-ld">/);
+  assert.match(html, /\\u003c\/script\\u003e/);
+  assert.doesNotMatch(html, /name="robots" content="noindex"/);
+
+  const notFoundHtml = renderShareHtml({
+    siteName: 'Kost Umik Susi',
+    title: 'Kamar Tidak Ditemukan | Kost Umik Susi',
+    description: 'Tidak ditemukan.',
+    imageUrl: '',
+    canonicalUrl: 'https://kostumiksusi.live/kamar/X-99',
+    jsonLd: { '@type': 'Room' },
+    noindex: true,
+  });
+  assert.match(notFoundHtml, /<meta name="robots" content="noindex" \/>/);
+  assert.doesNotMatch(notFoundHtml, /rel="canonical"/);
+  assert.doesNotMatch(notFoundHtml, /application\/ld\+json/);
 });
 
-test('buildCatalogShareMeta menghitung kamar tersedia dan memilih foto sampul pertama', () => {
+test('buildCatalogShareMeta menghitung kamar tersedia dan tetap menyediakan og:image fallback saat tanpa foto', () => {
   const meta = buildCatalogShareMeta(
     { name: 'Kost Umik Susi', address: 'Surabaya' },
     [
@@ -71,4 +89,14 @@ test('buildCatalogShareMeta menghitung kamar tersedia dan memilih foto sampul pe
   assert.equal(meta.title, 'Katalog Kamar | Kost Umik Susi');
   assert.match(meta.description, /1 kamar tersedia/);
   assert.equal(meta.imageUrl, 'https://example.com/a.jpg');
+
+  const fallbackMeta = buildCatalogShareMeta(
+    { name: 'Kost Umik Susi', address: 'Surabaya' },
+    [],
+    'https://kostumiksusi.live/',
+    { imageUrlOverride: 'https://kostumiksusi.live/share/image' },
+  );
+  assert.equal(fallbackMeta.imageUrl, 'https://kostumiksusi.live/share/image');
+  assert.equal(fallbackMeta.imageWidth, 1200);
+  assert.equal(fallbackMeta.imageHeight, 630);
 });

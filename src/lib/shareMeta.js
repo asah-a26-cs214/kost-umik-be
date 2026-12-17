@@ -1,3 +1,8 @@
+import { serializeJsonLd } from './jsonLd.js';
+
+export const OG_IMAGE_WIDTH = 1200;
+export const OG_IMAGE_HEIGHT = 630;
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replaceAll('&', '&amp;')
@@ -39,7 +44,7 @@ export function buildRoomShareMeta(room, property, canonicalUrl, { imageUrlOverr
 
   const description = parts.join(' ');
   const rawCoverUrl = getRoomCoverUrl(room);
-  const imageUrl = rawCoverUrl ? imageUrlOverride || rawCoverUrl : '';
+  const imageUrl = rawCoverUrl ? imageUrlOverride || rawCoverUrl : imageUrlOverride || '';
 
   return {
     siteName: propertyName,
@@ -47,8 +52,8 @@ export function buildRoomShareMeta(room, property, canonicalUrl, { imageUrlOverr
     description,
     imageUrl,
     imageType: imageUrl ? 'image/jpeg' : '',
-    imageWidth: imageUrl && imageUrlOverride ? 800 : null,
-    imageHeight: imageUrl && imageUrlOverride ? 600 : null,
+    imageWidth: imageUrl && imageUrlOverride ? OG_IMAGE_WIDTH : null,
+    imageHeight: imageUrl && imageUrlOverride ? OG_IMAGE_HEIGHT : null,
     canonicalUrl,
   };
 }
@@ -73,7 +78,7 @@ export function buildCatalogShareMeta(property, rooms, canonicalUrl, { imageUrlO
     }
   }
 
-  const imageUrl = rawCoverUrl ? imageUrlOverride || rawCoverUrl : '';
+  const imageUrl = imageUrlOverride || rawCoverUrl || '';
 
   return {
     siteName: propertyName,
@@ -81,8 +86,8 @@ export function buildCatalogShareMeta(property, rooms, canonicalUrl, { imageUrlO
     description,
     imageUrl,
     imageType: imageUrl ? 'image/jpeg' : '',
-    imageWidth: imageUrl && imageUrlOverride ? 800 : null,
-    imageHeight: imageUrl && imageUrlOverride ? 600 : null,
+    imageWidth: imageUrl && imageUrlOverride ? OG_IMAGE_WIDTH : null,
+    imageHeight: imageUrl && imageUrlOverride ? OG_IMAGE_HEIGHT : null,
     canonicalUrl,
   };
 }
@@ -96,6 +101,9 @@ export function renderShareHtml({
   imageWidth = null,
   imageHeight = null,
   canonicalUrl,
+  jsonLd = null,
+  jsonLdTestId = '',
+  noindex = false,
 }) {
   const safeSiteName = escapeHtml(siteName || 'Kost Umik Susi');
   const safeTitle = escapeHtml(title);
@@ -122,6 +130,14 @@ export function renderShareHtml({
     imageMetaLines.push(`    <link rel="image_src" href="${safeImage}" />`);
   }
 
+  const robotsLine = noindex ? '    <meta name="robots" content="noindex" />\n' : '';
+  const canonicalLine = !noindex && safeUrl ? `    <link rel="canonical" href="${safeUrl}" />\n` : '';
+  const testIdAttr = jsonLdTestId ? ` data-testid="${escapeHtml(jsonLdTestId)}"` : '';
+  const jsonLdLine =
+    !noindex && jsonLd
+      ? `    <script type="application/ld+json"${testIdAttr}>${serializeJsonLd(jsonLd)}</script>\n`
+      : '';
+
   return `<!doctype html>
 <html lang="id">
   <head>
@@ -129,7 +145,7 @@ export function renderShareHtml({
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${safeTitle}</title>
     <meta name="description" content="${safeDescription}" />
-    <meta property="og:type" content="website" />
+${robotsLine}    <meta property="og:type" content="website" />
     <meta property="og:locale" content="id_ID" />
     <meta property="og:site_name" content="${safeSiteName}" />
     <meta property="og:title" content="${safeTitle}" />
@@ -138,8 +154,7 @@ export function renderShareHtml({
 ${imageMetaLines.length ? `${imageMetaLines.join('\n')}\n` : ''}    <meta name="twitter:card" content="${twitterCard}" />
     <meta name="twitter:title" content="${safeTitle}" />
     <meta name="twitter:description" content="${safeDescription}" />
-${safeImage ? `    <meta name="twitter:image" content="${safeImage}" />\n` : ''}    <link rel="canonical" href="${safeUrl}" />
-  </head>
+${safeImage ? `    <meta name="twitter:image" content="${safeImage}" />\n` : ''}${canonicalLine}${jsonLdLine}  </head>
   <body>
     <main>
       <h1>${safeTitle}</h1>
