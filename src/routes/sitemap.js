@@ -2,16 +2,12 @@ import { Router } from 'express';
 import { query } from '../db.js';
 import { config } from '../config.js';
 import { buildSitemapEntries, renderSitemapXml } from '../lib/sitemap.js';
+import { resolveRequestWebBaseUrl } from '../lib/publicWebUrl.js';
 
 const r = Router();
 
 function resolveWebBaseUrl(req) {
-  const forwardedHost = req.get('x-forwarded-host');
-  if (forwardedHost && /^[A-Za-z0-9.-]+(:\d+)?$/.test(forwardedHost)) {
-    const proto = req.get('x-forwarded-proto') === 'http' ? 'http' : 'https';
-    return `${proto}://${forwardedHost}`;
-  }
-  return config.publicWebUrl;
+  return resolveRequestWebBaseUrl(req, config.publicWebUrl);
 }
 
 // GET /sitemap.xml -> Sitemap dinamis dari kamar aktif terverifikasi (non-simulasi) + halaman publik

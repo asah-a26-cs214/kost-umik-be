@@ -2,8 +2,12 @@ import { query } from './db.js';
 import { config } from './config.js';
 
 export const DEFAULT_ROOM_WA_TEMPLATE =
-  'Halo pengelola *{kost}* 👋\n\nSaya tertarik dengan kamar berikut dari katalog online:\n• *Kode Kamar:* {kode}\n• *Tipe:* {tipe}{bangunan}\n• *Harga:* {harga}\n\nApakah kamar *{kode}* masih tersedia dan boleh info jadwal survei lokasinya? Terima kasih 🙏';
-const GENERIC_TEMPLATE = 'Halo pengelola Kost Umik Susi 👋, saya ingin bertanya tentang ketersediaan kamar kost.';
+  'Halo, saya ingin bertanya tentang kamar {kode} ({tipe}) di {kost}. Apakah kamar ini masih tersedia?';
+
+export function buildGeneralWaMessage(propertyName = 'Kost Umik Susi') {
+  const name = String(propertyName || '').trim() || 'Kost Umik Susi';
+  return `Halo, saya ingin bertanya tentang kamar di ${name}.`;
+}
 
 export async function getProperty() {
   const { rows } = await query(`
@@ -45,31 +49,39 @@ function formatHouseSuffix(house) {
 }
 
 /**
- * Membentuk teks pesan WhatsApp yang ramah, terstruktur, dan informatif:
- * memuat kode kamar, tipe, bangunan, harga, nama kost, serta tautan detail kamar.
+ * Membentuk teks pesan WhatsApp yang singkat dan jelas sesuai katalog publik:
+ * - Tautan umum: "Halo, saya ingin bertanya tentang kamar di {kost}."
+ * - Halaman kamar: "Halo, saya ingin bertanya tentang kamar {kode} ({tipe}) di {kost}. Apakah kamar ini masih tersedia?"
+ *   diikuti baris terakhir berisi tautan publik kamar (tanpa emoji, tanpa harga).
  */
 export function buildWaMessage(property, room = null, { webBaseUrl = config.publicWebUrl } = {}) {
   const propertyName = property?.name?.trim() || 'Kost Umik Susi';
-  if (!room) return GENERIC_TEMPLATE;
+  if (!room) return buildGeneralWaMessage(propertyName);
 
   const roomUrl = buildRoomDetailUrl(room.code, webBaseUrl);
-  const priceText = formatPriceMonthly(room.price_monthly);
-  const houseSuffix = formatHouseSuffix(room.house);
+  const roomType = String(room.room_type || '').trim();
   const rawTemplate = (property?.wa_message_template || '').trim();
   const hasRoomPlaceholders = /\{(kode|code|tipe|room_type)\}/i.test(rawTemplate);
-  const baseTemplate = hasRoomPlaceholders ? rawTemplate : DEFAULT_ROOM_WA_TEMPLATE;
 
-  let text = baseTemplate
-    .replaceAll('{kode}', room.code)
-    .replaceAll('{code}', room.code)
-    .replaceAll('{tipe}', room.room_type || '')
-    .replaceAll('{room_type}', room.room_type || '')
-    .replaceAll('{bangunan}', houseSuffix)
-    .replaceAll('{harga}', priceText)
-    .replaceAll('{kost}', propertyName)
-    .replaceAll('{nama_kost}', propertyName)
-    .replaceAll('{url}', roomUrl)
-    .trim();
+  let text;
+  if (hasRoomPlaceholders) {
+    const priceText = formatPriceMonthly(room.price_monthly);
+    const houseSuffix = formatHouseSuffix(room.house);
+    text = rawTemplate
+      .replaceAll('{kode}', room.code)
+      .replaceAll('{code}', room.code)
+      .replaceAll('{tipe}', roomType)
+      .replaceAll('{room_type}', roomType)
+      .replaceAll('{bangunan}', houseSuffix)
+      .replaceAll('{harga}', priceText)
+      .replaceAll('{kost}', propertyName)
+      .replaceAll('{nama_kost}', propertyName)
+      .replaceAll('{url}', roomUrl)
+      .trim();
+  } else {
+    const typePart = roomType ? ` (${roomType})` : '';
+    text = `Halo, saya ingin bertanya tentang kamar ${room.code}${typePart} di ${propertyName}. Apakah kamar ini masih tersedia?`;
+  }
 
   if (roomUrl && !text.includes(roomUrl)) {
     text = `${text}\n${roomUrl}`;
